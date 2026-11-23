@@ -1231,6 +1231,26 @@ export function mapStopReason(reason: string | undefined): StopReason {
   return reason ? StopReason.Error : StopReason.Stop;
 }
 
+/**
+ * Finish reasons where the backend gave up on the model's own tool call: the
+ * call is rejected server-side and never arrives as a `functionCall` part, so
+ * the turn produced nothing durable. Replaying the identical request is safe
+ * and usually succeeds, because the model re-emits the call differently.
+ * Content safety reasons are deliberately absent — replaying them only burns
+ * quota.
+ */
+const RETRYABLE_GENERATION_STOPS = new Set(["MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL"]);
+
+/** Exported for unit tests. */
+export function isRetryableGenerationStop(reason: string | undefined): boolean {
+  return reason !== undefined && RETRYABLE_GENERATION_STOPS.has(reason);
+}
+
+/** Public text for an exhausted retry loop; no digits pi could read as a status. */
+export function generationFailureMessage(reason: string, attempts: number): string {
+  return `Antigravity rejected the model's tool call ${attempts} times in a row (${reason}: the call could not be parsed). Nothing was executed. Ask again, or split the action into smaller steps.`;
+}
+
 /** Account quota walls. These must stay non-retryable and may fail over to another login. */
 function isAccountQuota429(text: string): boolean {
   return (
@@ -1619,6 +1639,8 @@ export async function streamResponse(
   stream: AssistantMessageEventStream,
   output: AssistantMessage,
   model?: Model<Api>,
+  /** A retry after events already reached pi must not announce a second start. */
+  suppressStart = false,
 ): Promise<boolean> {
   if (!response.body) throw new Error("No response body");
   const reader = response.body.getReader();
@@ -1778,7 +1800,7 @@ export async function streamResponse(
 
   const ensureStarted = () => {
     if (!started) {
-      stream.push({ type: "start", partial: output });
+      if (!suppressStart) stream.push({ type: "start", partial: output });
       started = true;
     }
   };
@@ -2076,6 +2098,10 @@ export function streamAntigravity(
       let received = false;
       let runtimeModel = initialRuntimeModel;
       let systemPromptAsUser = false;
+      // A start event already reached pi, so a retry must keep updating the
+      // partial message instead of announcing a second one.
+      let streamStarted = false;
+      let generationStop: string | undefined;
       let usedEndpoint: string | undefined;
 
       const capacityAttempts = capacityAttemptLimit();
@@ -2307,7 +2333,7 @@ export function streamAntigravity(
         });
 
         try {
-          received = await streamResponse(response, stream, output, model);
+          received = await streamResponse(response, stream, output, model, streamStarted);
         } catch (error) {
           if (usedCachedProbe) {
             preferredCapacityRoutes.delete(routeKey);
@@ -2316,6 +2342,14 @@ export function streamAntigravity(
             }
           }
           throw error;
+        }
+        if (output.content.length > 0) streamStarted = true;
+        if (received && isRetryableGenerationStop(output.rawStopReason)) {
+          generationStop = output.rawStopReason;
+          output.content = [];
+          output.rawStopReason = undefined;
+          output.stopReason = StopReason.Stop;
+          received = false;
         }
         if (received) {
           if (output.stopReason !== "error" && output.stopReason !== "aborted") {
@@ -2344,7 +2378,13 @@ export function streamAntigravity(
         break;
       }
 
-      if (!received) throw new Error("Antigravity API returned an empty response");
+      if (!received) {
+        throw new Error(
+          generationStop
+            ? generationFailureMessage(generationStop, 3)
+            : "Antigravity API returned an empty response",
+        );
+      }
       setLastLatencyMs(Date.now() - startTime);
       if (output.stopReason === "error" || output.stopReason === "aborted") {
         const errorDetail = output.rawStopReason

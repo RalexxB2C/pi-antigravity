@@ -34,9 +34,54 @@ try {
   const aborted = await streamAntigravity(model, { messages: [] }, { ...options, signal: controller.signal }).result();
   assert.equal(aborted.stopReason, "aborted");
   assert.ok(abortCalls <= 1, "caller cancellation never falls through endpoints");
+
+  // A malformed tool call is a server-side generation failure: the call never
+  // reached pi, so the identical request is replayed under a fresh session.
+  let malformedCalls = 0;
+  globalThis.fetch = (async (_url, init) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    malformedCalls++;
+    const finishReason = malformedCalls === 1 ? "MALFORMED_FUNCTION_CALL" : "STOP";
+    const text = malformedCalls === 1 ? "Запускаю проверку" : "ok";
+    return new Response(
+      `data: {"response":{"candidates":[{"content":{"parts":[{"text":${JSON.stringify(text)}}]},"finishReason":"${finishReason}"}]}}\n\ndata: [DONE]\n\n`,
+    );
+  }) as typeof fetch;
+  const recovered = streamAntigravity(model, { messages: [] }, options);
+  const events: any[] = [];
+  for await (const event of recovered) events.push(event);
+  const recoveredResult = await recovered.result();
+  assert.equal(malformedCalls, 2, "a malformed function call is retried");
+  assert.equal(recoveredResult.stopReason, "stop", recoveredResult.errorMessage);
+  assert.equal(
+    events.filter((event) => event.type === "start").length,
+    1,
+    "a retry never announces a second start",
+  );
+  assert.equal(
+    JSON.stringify(recoveredResult.content),
+    JSON.stringify([{ type: "text", text: "ok" }]),
+    "the rejected attempt is dropped from the final message",
+  );
+  assert.notEqual(
+    bodies[bodies.length - 1].request.sessionId,
+    bodies[bodies.length - 2].request.sessionId,
+    "the retry replays under a fresh upstream session",
+  );
+
+  globalThis.fetch = (async () =>
+    new Response(
+      'data: {"response":{"candidates":[{"content":{"parts":[{"text":"x"}]},"finishReason":"MALFORMED_FUNCTION_CALL"}]}}\n\ndata: [DONE]\n\n',
+    )) as typeof fetch;
+  const exhausted = await streamAntigravity(model, { messages: [] }, options).result();
+  assert.equal(exhausted.stopReason, "error");
+  assert.match(exhausted.errorMessage ?? "", /MALFORMED_FUNCTION_CALL/);
+  assert.match(exhausted.errorMessage ?? "", /could not be parsed/);
 } finally {
   globalThis.fetch = savedFetch;
   if (savedPrewarm === undefined) delete process.env.ANTIGRAVITY_NO_PREWARM;
   else process.env.ANTIGRAVITY_NO_PREWARM = savedPrewarm;
 }
-console.log("stream recovery: endpoint fallback, fresh identity, transport errors and cancellation passed");
+console.log(
+  "stream recovery: endpoint fallback, fresh identity, transport errors, cancellation and malformed-call retries passed",
+);
