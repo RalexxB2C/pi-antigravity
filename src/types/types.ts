@@ -112,6 +112,10 @@ export type GeminiGenerationConfig = {
 
 export type GeminiRequestBody = {
   contents: GeminiContent[];
+  /**
+   * Optional: omitted when system parts are folded into the first user turn
+   * (on a generic consumer 429 replay, or via `ANTIGRAVITY_INLINE_SYSTEM=1`).
+   */
   systemInstruction?: {
     role: "user";
     parts: GeminiTextPart[];
