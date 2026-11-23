@@ -17,6 +17,7 @@ const savedFetch = globalThis.fetch;
 const savedEnv = {
   HOME: process.env.HOME,
   USERPROFILE: process.env.USERPROFILE,
+  PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
   ANTIGRAVITY_NO_PREWARM: process.env.ANTIGRAVITY_NO_PREWARM,
   ANTIGRAVITY_INLINE_SYSTEM: process.env.ANTIGRAVITY_INLINE_SYSTEM,
   NOAGY_INLINE_SYSTEM: process.env.NOAGY_INLINE_SYSTEM,
@@ -33,6 +34,9 @@ const savedEnv = {
 };
 process.env.HOME = isolatedHome;
 process.env.USERPROFILE = isolatedHome;
+// Pi exports PI_CODING_AGENT_DIR, and accounts.ts prefers it over HOME. Without this
+// the real account store leaks in and the quota-wall failover makes extra requests.
+process.env.PI_CODING_AGENT_DIR = isolatedHome;
 process.env.ANTIGRAVITY_NO_PREWARM = "1";
 delete process.env.NOAGY_CAPACITY_BACKOFF_MS;
 delete process.env.NOAGY_CAPACITY_ATTEMPTS;
@@ -89,7 +93,7 @@ try {
   assert.equal(capacityAttemptLimit(), 2);
   delete process.env.ANTIGRAVITY_CAPACITY_ATTEMPTS;
   process.env.ANTIGRAVITY_CAPACITY_BACKOFF_MS = "not-a-number";
-  assert.equal(capacityAttemptLimit(), 5, "invalid override falls back to the default ladder");
+  assert.equal(capacityAttemptLimit(), 6, "invalid override falls back to the default ladder");
   process.env.ANTIGRAVITY_CAPACITY_BACKOFF_MS = "5";
 
   delete process.env.ANTIGRAVITY_INLINE_SYSTEM;
@@ -195,6 +199,24 @@ try {
   assert.match(throttled.errorMessage ?? "", /unavailable right now/);
   assert.match(throttled.errorMessage ?? "", /Resource has been exhausted/);
   assert.doesNotMatch(throttled.errorMessage ?? "", /\b429\b/);
+
+  // The endpoint walk must keep the refusal that explains the outage: a 503
+  // "No capacity available" is not replaced by a later endpoint's generic 429.
+  clearCapacityRouteCache();
+  process.env.ANTIGRAVITY_CAPACITY_BACKOFF_MS = "1";
+  process.env.ANTIGRAVITY_CAPACITY_ATTEMPTS = "2";
+  globalThis.fetch = (async (url) =>
+    String(url).includes("daily-cloudcode-pa")
+      ? new Response(
+          '{"error":{"code":503,"message":"No capacity available for model gemini-4-hydrogen-low","status":"UNAVAILABLE"}}',
+          { status: 503 },
+        )
+      : new Response(GENERIC_429, { status: 429 })) as typeof fetch;
+  const noCapacity = await streamAntigravity(model, { messages: [] }, options).result();
+  assert.equal(noCapacity.stopReason, "error");
+  assert.match(noCapacity.errorMessage ?? "", /no capacity/i);
+  assert.doesNotMatch(noCapacity.errorMessage ?? "", /Resource has been exhausted/);
+  delete process.env.ANTIGRAVITY_CAPACITY_ATTEMPTS;
 
   // A hard quota wall still fails immediately: its reset hint is not a capacity blip.
   clearCapacityRouteCache();

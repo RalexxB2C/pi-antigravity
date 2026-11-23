@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Capacity refusals report the real cause:** The endpoint walk no longer replaces a `503 No capacity available` with a later endpoint's generic `429 Resource has been exhausted` wording, so the terminal error names missing capacity instead of a quota wall. The default capacity ladder also gained a 40 s step, covering about 90 s of contention to match how long the reference Antigravity CLI rides out the same shared pool.
+
 ## [0.15.0] - 2026-11-21
 
 ### Added

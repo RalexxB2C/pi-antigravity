@@ -1457,9 +1457,11 @@ export function streamStallTimeoutMs(): number {
  * Backoff ladder for transient capacity refusals, in milliseconds. Consumer
  * endpoints answer generic `429 RESOURCE_EXHAUSTED` (no reset hint) and
  * `503 No capacity available` while the model pool still reports quota remaining,
- * and then serve the same request once the queue drains (#158, #159).
+ * and then serve the same request once the queue drains (#158, #159). The steps
+ * cover about 90 s of contention, because the reference Antigravity CLI rides the
+ * same shared pool for roughly three minutes before it gives up.
  */
-const CAPACITY_BACKOFF_DEFAULT_MS = [3_000, 8_000, 15_000, 25_000] as const;
+const CAPACITY_BACKOFF_DEFAULT_MS = [3_000, 8_000, 15_000, 25_000, 40_000] as const;
 
 function capacityBackoffSchedule(): number[] {
   const raw = antigravityEnv("CAPACITY_BACKOFF_MS")?.trim();
@@ -2095,6 +2097,11 @@ export function streamAntigravity(
 
       let response: Response | undefined;
       let lastText = "";
+      // The endpoint walk can end on a different refusal than the one that says why
+      // nothing worked: daily answers 503 "No capacity available" and cloudcode-pa
+      // then answers a generic 429 that reads like a quota wall. Keep the first
+      // capacity refusal so the terminal message names the real cause.
+      let firstCapacityRefusal: { status: number; text: string } | undefined;
       let received = false;
       let runtimeModel = initialRuntimeModel;
       let systemPromptAsUser = false;
@@ -2183,6 +2190,9 @@ export function streamAntigravity(
                 break;
               }
               lastText = await response.text();
+              if (!firstCapacityRefusal && isCapacityFailure(response.status, lastText)) {
+                firstCapacityRefusal = { status: response.status, text: lastText };
+              }
               if (response.status === 429 && isAccountQuota429(lastText)) break;
               // Generic RESOURCE_EXHAUSTED is capacity pressure when another endpoint
               // or same-generation tier might still be live (#122, #125). A model
@@ -2298,6 +2308,7 @@ export function streamAntigravity(
               }
               emptyAttempt = 0;
               capacityAttempt = 0;
+              firstCapacityRefusal = undefined;
               systemPromptAsUser = false;
               continue;
             }
@@ -2314,8 +2325,13 @@ export function streamAntigravity(
             await sleepWithAbort(capacityBackoffMs(capacityAttempt), opts.signal);
             continue;
           }
+          const failureStatus = firstCapacityRefusal?.status ?? response?.status;
+          const failureFriendly =
+            failureStatus === response?.status
+              ? friendly
+              : friendlyAntigravityError(failureStatus, firstCapacityRefusal?.text ?? lastText);
           throw new Error(
-            `Antigravity API error (${publicErrorStatus(response?.status, friendly)}, ${formatRequestDiagnostics({ projectId, runtimeModel })}): ${friendly}`,
+            `Antigravity API error (${publicErrorStatus(failureStatus, failureFriendly)}, ${formatRequestDiagnostics({ projectId, runtimeModel })}): ${failureFriendly}`,
           );
         }
 
