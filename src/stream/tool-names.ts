@@ -1,5 +1,5 @@
 /**
- * Pi tool name → the name the official agy CLI declares on the wire (captured 1.5.19).
+ * Pi tool name → the name the official agy CLI declares on the wire (captured 1.5.20).
  * Names outside this map are sent as-is.
  * shortcut: a static map, so a Pi/MCP tool literally named `read_file` would be
  * reported back as `read`; replace with a per-request map if that collides.
