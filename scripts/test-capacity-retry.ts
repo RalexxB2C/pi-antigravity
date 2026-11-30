@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import {
+  ANTIGRAVITY_NO_PREAMBLE_INSTRUCTION,
   capacityAttemptLimit,
   clearCapacityRouteCache,
   isCapacityFailure,
@@ -111,11 +112,30 @@ try {
   }) as typeof fetch;
   const folded = await streamAntigravity(model, { systemPrompt: prompt, messages: [] }, options).result();
   assert.equal(folded.stopReason, "stop", folded.errorMessage);
-  assert.equal(requests.length, 3, "try both endpoints before one folded replay");
-  assert.ok(requests.slice(0, 2).every(({ request }) => request.systemInstruction));
-  assert.equal(requests[2]?.model, requests[0]?.model);
-  assert.ok(!requests[2]?.request.systemInstruction);
-  assert.deepEqual(requests[2]?.request.contents, [{ role: "user", parts: [{ text: prompt }] }]);
+  // Placement is native at any size, so the generic 429 is what folds the prompt:
+  // the endpoint is retried once, then the fold-and-replay runs.
+  assert.ok(requests[0]?.request.systemInstruction, "a large prompt starts wire-native");
+  assert.equal(requests.length, 3, "compatibility-tier retry, then one fold-and-replay");
+  assert.equal(requests.at(-1)?.request.systemInstruction, undefined, "the replay folds the prompt");
+  assert.deepEqual(requests.at(-1)?.request.contents, [
+    { role: "user", parts: [{ text: `${prompt}\n\n${ANTIGRAVITY_NO_PREAMBLE_INSTRUCTION}` }] },
+  ]);
+
+  // A prompt inside the old consumer cap behaved the same way.
+  requests.length = 0;
+  const shortPrompt = "Follow these project instructions.";
+  const replayed = await streamAntigravity(
+    model,
+    { systemPrompt: shortPrompt, messages: [] },
+    options,
+  ).result();
+  assert.equal(replayed.stopReason, "stop", replayed.errorMessage);
+  assert.ok(requests[0]?.request.systemInstruction, "a short prompt starts native");
+  assert.equal(
+    requests.at(-1)?.request.systemInstruction,
+    undefined,
+    "a capacity 429 folds the prompt and replays once",
+  );
 
   process.env.ANTIGRAVITY_INLINE_SYSTEM = "off";
   // True outer retry + sibling tiers retried on pass 2:

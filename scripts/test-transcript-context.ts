@@ -107,7 +107,7 @@ const transcriptContext = {
 
 const transcriptReq = buildRequest(testModel, transcriptContext, "test-project", {}, "gemini-3.8-flash");
 assert.ok(transcriptReq.request.tools, "request.tools must not be undefined");
-assert.deepEqual(declarations(transcriptReq), ["bash", "edit"]);
+assert.deepEqual(declarations(transcriptReq), ["run_command", "edit_file"]);
 assert.equal(systemText(transcriptReq), "You are an expert developer.");
 assert.ok(
   !systemText(transcriptReq).includes("Google DeepMind"),
@@ -130,7 +130,7 @@ const legacyContext: Context = {
   ],
 };
 const legacyReq = buildRequest(testModel, legacyContext, "test-project", {}, "gemini-3.8-flash");
-assert.deepEqual(declarations(legacyReq), ["bash"]);
+assert.deepEqual(declarations(legacyReq), ["run_command"]);
 assert.equal(systemText(legacyReq), "You are a legacy assistant.");
 
 const sectionContext = {
@@ -149,7 +149,7 @@ const sectionContext = {
 const sectionReq = buildRequest(testModel, sectionContext, "test-project", {}, "gemini-3.8-flash");
 assert.ok(systemText(sectionReq).includes("You are a helpful coding assistant."));
 assert.ok(systemText(sectionReq).includes("Follow all coding conventions."));
-assert.deepEqual(declarations(sectionReq), ["bash"]);
+assert.deepEqual(declarations(sectionReq), ["run_command"]);
 
 const multiTurnContext = {
   messages: [
@@ -185,7 +185,7 @@ const multiTurnContext = {
   ],
 } as unknown as Context;
 const dynamicReq = buildRequest(testModel, multiTurnContext, "test-project", {}, "gemini-3.8-flash");
-assert.deepEqual(declarations(dynamicReq), ["edit"]);
+assert.deepEqual(declarations(dynamicReq), ["edit_file"]);
 assert.ok(systemText(dynamicReq).includes("Updated system prompt"));
 
 const noToolsContext = {

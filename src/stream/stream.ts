@@ -85,6 +85,7 @@ import {
   type GeminiTextPart,
   type StreamChunk,
 } from "../types/types.js";
+import { toAgyToolName, toPiToolName } from "./tool-names.js";
 import {
   antigravityEnv,
   antigravityRequestEnvelope,
@@ -101,7 +102,7 @@ const ANTIGRAVITY_SYSTEM_INSTRUCTION =
   "You are Antigravity, a powerful agentic AI coding assistant designed by Google DeepMind. " +
   "You are pair programming with a user to solve coding tasks. Be concise, practical, and tool-aware.";
 
-const ANTIGRAVITY_NO_PREAMBLE_INSTRUCTION =
+export const ANTIGRAVITY_NO_PREAMBLE_INSTRUCTION =
   'CRITICAL: NEVER output rule checks, formatting guidelines, constraint checklists (e.g. "No emdashes"), internal thinking/reasoning preambles, or fake "[Observation from ...]" tool logs in the final response. When calling a tool, emit a real functionCall; never simulate tool calls or tool observations in plain text. Output only the final response.';
 
 const CONTINUATION_TEXT = "Continue the active task using the available instructions and context.";
@@ -350,7 +351,12 @@ function convertMessagesWithMetadata(
   for (const msg of context.messages) {
     if ((msg.role as string) === "system") continue;
     if (msg.role === "user") {
-      const parts = asTextParts(msg.content);
+      // agy wraps the human's request; its identity block promises exactly these tags.
+      const parts = asTextParts(msg.content).map((part) =>
+        "text" in part && part.text.trim()
+          ? { ...part, text: `<USER_REQUEST>\n${part.text}\n</USER_REQUEST>` }
+          : part,
+      );
       appendTurn(contents, GeminiRole.User, parts);
     } else if (msg.role === "assistant") {
       if (msg.stopReason === "error" || msg.stopReason === "aborted") {
@@ -414,7 +420,7 @@ function convertMessagesWithMetadata(
             else droppedEmptyToolCalls.delete(block.name);
             parts.push({
               functionCall: {
-                name: block.name,
+                name: toAgyToolName(block.name),
                 args: block.arguments ?? {},
                 ...(toolCallIdNeeded(model.id, runtimeModel)
                   ? { id: sanitizeToolCallId(block.id || "", block.name) }
@@ -480,7 +486,7 @@ function convertMessagesWithMetadata(
       } else {
         const part: GeminiFunctionResponsePart = {
           functionResponse: {
-            name: msg.toolName,
+            name: toAgyToolName(msg.toolName),
             response: msg.isError ? { error: responseText } : { output: responseText },
             ...(toolCallIdNeeded(model.id, runtimeModel)
               ? { id: sanitizeToolCallId(msg.toolCallId || "", msg.toolName) }
@@ -905,14 +911,14 @@ const CUSTOM_TOOL_SCHEMA_ALLOW = new Set([
 ]);
 
 function normalizeCustomToolType(value: unknown): unknown {
-  if (typeof value === "string") return value;
+  if (typeof value === "string") return value.toUpperCase();
   if (!Array.isArray(value)) return undefined;
   // JSON Schema union types like ["string","null"] → first non-null scalar type.
   const entries = value as unknown[];
   const scalar = entries.find(
     (entry): entry is string => typeof entry === "string" && entry !== "null",
   );
-  return scalar;
+  return scalar?.toUpperCase();
 }
 
 function normalizeCustomToolSchema(schema: unknown): unknown {
@@ -949,13 +955,11 @@ function normalizeCustomToolSchema(schema: unknown): unknown {
 }
 
 /**
- * Gemini accepts JSON Schema through parametersJsonSchema. Claude and GPT-OSS
- * use Cloud Code Assist's custom-tool bridge, which requires a compatible
- * Draft 2020-12 subset in the legacy parameters field.
+ * agy declares tools in the protobuf `parameters` field: an allowlisted JSON Schema
+ * subset with upper-case proto type names, for every model including Gemini.
  */
 export function convertTools(
   tools: Tool[] | undefined,
-  useLegacyParameters = false,
 ): { functionDeclarations: GeminiFunctionDeclaration[] }[] | undefined {
   if (!tools?.length) return undefined;
 
@@ -974,11 +978,9 @@ export function convertTools(
     const schema = stripMetaSchema(rootObject);
     return [
       {
-        name: tool.name,
+        name: toAgyToolName(tool.name),
         description: tool.description,
-        ...(useLegacyParameters
-          ? { parameters: normalizeCustomToolSchema(schema) }
-          : { parametersJsonSchema: schema }),
+        parameters: normalizeCustomToolSchema(schema),
       },
     ];
   });
@@ -1066,6 +1068,30 @@ export function isInlineSystemEnabled(): boolean {
 }
 
 /**
+ * `ANTIGRAVITY_NO_PREAMBLE=0` (or `false` / `off`) drops the anti-simulation guard;
+ * unset keeps it, which is the default because Gemini fabricates
+ * `[Observation from ...]` tool logs once a history is long enough.
+ */
+export function noPreambleEnabled(): boolean {
+  const raw = antigravityEnv("NO_PREAMBLE")?.trim().toLowerCase();
+  return !(raw === "0" || raw === "false" || raw === "off");
+}
+
+/**
+ * Whether the assembled system parts must travel inside `contents`. Only
+ * `ANTIGRAVITY_INLINE_SYSTEM` forces that shape; length is not a trigger.
+ *
+ * Measured against the consumer endpoint (scripts/probe-system-prompt.ts): a
+ * 40 000-character native `systemInstruction` answers 200, while the 126-character
+ * Pi identity sentence answers 429. The cap this function used to apply came from
+ * the false premise that size caused the bogus 429; `sanitizeSystemPrompt` handles
+ * the real trigger, and the replay in `streamResponse` covers prompts it misses.
+ */
+export function shouldInlineSystem(): boolean {
+  return inlineSystemPreference() === "on";
+}
+
+/**
  * Move the assembled system parts into the first user turn and drop `systemInstruction`
  * from the request envelope.
  *
@@ -1108,10 +1134,7 @@ export function buildRequest(
   const declaredTools = resolveCurrentTools(context);
   const systemParts = systemPromptText
     ? [{ text: sanitizeText(systemPromptText) }]
-    : [
-        { text: sanitizeSystemPrompt(ANTIGRAVITY_SYSTEM_INSTRUCTION) },
-        { text: ANTIGRAVITY_NO_PREAMBLE_INSTRUCTION },
-      ];
+    : [{ text: sanitizeSystemPrompt(ANTIGRAVITY_SYSTEM_INSTRUCTION) }];
   systemParts.push(...injectedSkills.map((skill) => ({ text: sanitizeText(skill) })));
 
   const { contents, hasDegradedToolObservations } = convertMessagesWithMetadata(
@@ -1119,7 +1142,7 @@ export function buildRequest(
     context,
     runtimeModel,
   );
-  if (systemPromptText && hasDegradedToolObservations) {
+  if (noPreambleEnabled()) {
     systemParts.push({ text: ANTIGRAVITY_NO_PREAMBLE_INSTRUCTION });
   }
   if (hasDegradedToolObservations) {
@@ -1144,7 +1167,7 @@ export function buildRequest(
   }
 
   const request: GeminiRequestBody = { contents };
-  if (systemPromptAsUser || isInlineSystemEnabled()) {
+  if (systemPromptAsUser || shouldInlineSystem()) {
     inlineSystemInstruction(contents, systemParts, injectedPlaceholderTurn);
   } else {
     request.systemInstruction = {
@@ -1166,8 +1189,7 @@ export function buildRequest(
   }
   if (Object.keys(generationConfig).length) request.generationConfig = generationConfig;
 
-  const isClaude = model.id.startsWith("claude-") || runtimeModel.startsWith("claude-");
-  const tools = convertTools(declaredTools, isClaude || model.id.startsWith("gpt-oss-"));
+  const tools = convertTools(declaredTools);
   if (tools) {
     request.tools = tools;
   }
@@ -1179,6 +1201,7 @@ export function buildRequest(
     };
   }
 
+  const isClaude = model.id.startsWith("claude-") || runtimeModel.startsWith("claude-");
   const isNonGemini =
     isClaude ||
     model.id.startsWith("gpt-oss-") ||
@@ -1235,6 +1258,28 @@ export function mapStopReason(reason: string | undefined): StopReason {
   if (reason === "STOP") return StopReason.Stop;
   if (reason === "MAX_TOKENS") return StopReason.Length;
   return reason ? StopReason.Error : StopReason.Stop;
+}
+
+/** Finish reasons that mean the endpoint refused to generate content at all. */
+const BLOCKED_FINISH_REASONS = new Set([
+  "SAFETY",
+  "RECITATION",
+  "BLOCKLIST",
+  "PROHIBITED_CONTENT",
+  "SPII",
+  "IMAGE_SAFETY",
+]);
+
+/**
+ * A finish reason Pi has no stop cause for would otherwise surface as an empty
+ * `error` stream with no explanation, so name the reason the endpoint returned.
+ * Exported for unit tests.
+ */
+export function blockedResponseMessage(reason: string): string {
+  if (BLOCKED_FINISH_REASONS.has(reason)) {
+    return `antigravity: the model blocked this response (finishReason=${reason})`;
+  }
+  return `antigravity: the stream ended without content (finishReason=${reason})`;
 }
 
 /**
@@ -1773,7 +1818,7 @@ export async function streamResponse(
         const toolCall: ToolCall = {
           type: "toolCall",
           id: sanitizeToolCallId(rawId, part.functionCall.name),
-          name: part.functionCall.name || "",
+          name: toPiToolName(part.functionCall.name || ""),
           arguments: asToolCallArguments(part.functionCall.args),
           ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
         };
@@ -1801,6 +1846,9 @@ export async function streamResponse(
       output.stopReason = blocks.some((b) => b.type === "toolCall")
         ? StopReason.ToolUse
         : mapStopReason(candidate.finishReason);
+      if (output.stopReason === StopReason.Error && blocks.length === 0) {
+        output.errorMessage = output.errorMessage || blockedResponseMessage(candidate.finishReason);
+      }
     }
 
     if (responseData.usageMetadata) {
