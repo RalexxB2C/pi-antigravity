@@ -32,7 +32,6 @@ import {
   antigravityRequestEnvelope,
   clearSessionTrajectoryMap,
   toInt64SessionId,
-  unquoteSessionId,
 } from "../src/utils/util.js";
 
 function fail(message: string): never {
@@ -2508,7 +2507,7 @@ assert.deepEqual(stringNoneReq.request.toolConfig, {
 });
 
 // 9. Envelope parity with a captured CLI request: field order, sorted labels,
-// and a sessionId that reaches the wire as a number rather than a string.
+// and a numeric-looking sessionId the endpoint still accepts.
 const parityReq = buildRequest(
   flash37Model,
   dummyToolsContext,
@@ -2534,9 +2533,9 @@ assert.deepEqual(Object.keys(parityReq.request), [
 ]);
 const labelKeys = Object.keys(parityReq.request.labels ?? {});
 assert.deepEqual(labelKeys, [...labelKeys].sort(), "CLI labels reach the wire sorted");
-const parityBody = unquoteSessionId(JSON.stringify(parityReq));
-assert.ok(!parityBody.includes('"sessionId":"'), "sessionId must not be quoted");
-assert.match(parityBody, /"sessionId":-?\d+/);
+// agy writes these digits unquoted, but the endpoint declares request.session_id
+// as TYPE_STRING and rejects a bare number, so the decimal must stay quoted.
+assert.match(JSON.stringify(parityReq), /"sessionId":"-?\d+"/);
 
 console.log(
   `model routing: ${routeCases.length} cases, tool schema, errors, project ids, token clamping, and message conversion passed`,

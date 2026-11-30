@@ -83,7 +83,14 @@ export type AntigravityEnvelopeOptions = {
   lastExecutionId?: string;
 };
 
-/** Signed int64 session ID: deterministic for nonempty seeds, random otherwise. */
+/**
+ * Signed int64 session ID: deterministic for nonempty seeds, random otherwise.
+ *
+ * agy writes these digits unquoted, but the endpoint's proto declares
+ * `request.session_id` as TYPE_STRING and answers a bare number with
+ * `Invalid value at 'request.session_id' (TYPE_STRING)`, so this client sends
+ * the decimal quoted.
+ */
 export function toInt64SessionId(seed?: string): string {
   if (seed?.trim()) {
     const s = seed.trim();
@@ -255,12 +262,4 @@ export function orderRequestKeys<T extends object>(request: T): T {
     if (!(key in ordered)) ordered[key] = source[key];
   }
   return ordered as T;
-}
-
-/**
- * agy sends `sessionId` as a JSON number (int64). JSON.stringify would quote the
- * digits, so the field is spliced back in unquoted after serialisation.
- */
-export function unquoteSessionId(body: string): string {
-  return body.replace(/"sessionId":"(-?\d+)"/, '"sessionId":$1');
 }

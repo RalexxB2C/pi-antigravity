@@ -101,7 +101,6 @@ import {
   orderRequestKeys,
   resolveSessionTrajectory,
   sanitizeText,
-  unquoteSessionId,
 } from "../utils/util.js";
 import { isCreditsEnabled } from "../utils/credits.js";
 import { antigravityFetch, prewarmConnection } from "../utils/http.js";
@@ -2216,7 +2215,7 @@ export function streamAntigravity(
         }
         const rewritten = await opts.onPayload?.(payload, model);
         if (rewritten !== undefined) payload = rewritten;
-        const body = unquoteSessionId(JSON.stringify(payload));
+        const body = JSON.stringify(payload);
         const url = enterpriseTarget
           ? enterpriseStreamUrl(enterpriseTarget)
           : `${endpoint}/v1internal:streamGenerateContent?alt=sse`;
