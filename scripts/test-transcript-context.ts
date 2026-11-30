@@ -9,6 +9,10 @@ import type { Api, AssistantMessage, Context, Model, Tool } from "@earendil-work
 import { buildRequest, convertMessages } from "../src/stream/stream.ts";
 import { AGY_TOOL_NAMES } from "../src/stream/agy-tool-facade.ts";
 
+// This file traces where the system prompt comes from, not how it is shaped; the
+// agy section shape is covered by scripts/test-agy-prompt.ts.
+process.env.ANTIGRAVITY_AGY_PROMPT_SHAPE = "0";
+
 const savedInlineEnv = {
   ANTIGRAVITY_INLINE_SYSTEM: process.env.ANTIGRAVITY_INLINE_SYSTEM,
   NOAGY_INLINE_SYSTEM: process.env.NOAGY_INLINE_SYSTEM,

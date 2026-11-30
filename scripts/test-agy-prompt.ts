@@ -1,0 +1,219 @@
+/**
+ * The system instruction must leave in the CLI's section shape: one part, the
+ * CLI's 13 tags in the CLI's order, no identifier that only this client's prompt
+ * carries, and the guard inside `<final_answer_accuracy>` instead of beside it.
+ */
+import assert from "node:assert/strict";
+import type { Api, Context, Model } from "@earendil-works/pi-ai";
+import {
+  AGY_PROMPT_ORDER,
+  agyPromptShapeEnabled,
+  buildAgySystemPrompt,
+  renderAgyPrompt,
+  splitPromptBlocks,
+} from "../src/stream/agy-prompt.js";
+import { ANTIGRAVITY_NO_PREAMBLE_INSTRUCTION, buildRequest } from "../src/stream/stream.js";
+
+const INPUT = {
+  systemPromptText: [
+    "You are a coding agent running inside pi. Help users inspect files, run commands, and modify code.",
+    "<tools>",
+    "Use read to open a file, bash to run commands, ffgrep to search, tmux_run for long jobs,",
+    "ask_user_question for decisions, google_search for the web, and todo for task lists.",
+    "</tools>",
+    "<rules>",
+    "Be concise in your responses.",
+    "</rules>",
+    "<docs>",
+    "Documentation lives in the pi-coding-agent install tree.",
+    "</docs>",
+    "<available_skills>",
+    "alpha: first skill",
+    "beta: second skill",
+    "</available_skills>",
+    "<cwd>",
+    "/home/user/project",
+    "</cwd>",
+    '<project_instructions path="/home/user/project/AGENTS.md">',
+    "Answer in Russian.",
+    "</project_instructions>",
+  ].join("\n"),
+  skillBlocks: ["<skill name=\"gamma\">gamma body</skill>"],
+  guardInstruction: "CRITICAL: never output preambles.",
+  appDataDirectory: "/home/user/.pi/agent",
+  artifactDirectory: "/home/user/.pi/agent/artifacts",
+  conversationId: "8f14e45f-ceea-467f-a5d4-1a2b3c4d5e6f",
+};
+
+const FORBIDDEN = [
+  "pi-coding-agent",
+  "ffgrep",
+  "fffind",
+  "tmux_run",
+  "tmux_jobs",
+  "ask_user_question",
+  "google_search",
+  "graphify_",
+  "web_search",
+  "Pi",
+  " pi ",
+];
+
+function tags(prompt: string): string[] {
+  return [...prompt.matchAll(/^<([a-z_]+)>$/gm)].map((match) => match[1]!);
+}
+
+function testOrderAndShape(): void {
+  const prompt = buildAgySystemPrompt(INPUT);
+  const found = tags(prompt);
+  assert.ok(found.length > 0, "prompt must carry tagged sections");
+  assert.equal(found[0], "identity", "the CLI opens with <identity>");
+  assert.equal(found[found.length - 1], "user_information", "the CLI closes with <user_information>");
+  const expected = AGY_PROMPT_ORDER.filter((section) => found.includes(section));
+  assert.deepEqual(found, expected, "sections must follow AGY_PROMPT_ORDER, not insertion order");
+  assert.ok(
+    prompt.startsWith("<identity>\nYou are Antigravity, a powerful agentic AI assistant"),
+    "identity must open with the CLI's own self-description",
+  );
+  assert.ok(prompt.includes("You are working with a USER to solve their task."));
+}
+
+function testForbiddenIdentifiers(): void {
+  const prompt = buildAgySystemPrompt(INPUT);
+  for (const needle of FORBIDDEN) {
+    assert.ok(
+      !prompt.includes(needle),
+      `prompt must not contain the client-only identifier ${JSON.stringify(needle)}`,
+    );
+  }
+  // The agy names the declarations offer must be the ones the prose names.
+  for (const name of ["read_file", "run_command", "search_web", "manage_task"]) {
+    assert.ok(prompt.includes(name), `prompt must name the agy tool ${name}`);
+  }
+}
+
+function testGuardPlacement(): void {
+  const prompt = buildAgySystemPrompt(INPUT);
+  const guard = prompt.indexOf("CRITICAL: never output preambles.");
+  const section = prompt.indexOf("<final_answer_accuracy>");
+  const end = prompt.indexOf("</final_answer_accuracy>");
+  assert.ok(section >= 0, "the guard must have a section");
+  assert.ok(guard > section && guard < end, "the guard text must sit inside <final_answer_accuracy>");
+  assert.equal(
+    prompt.split("CRITICAL: never output preambles.").length,
+    2,
+    "the guard must appear exactly once",
+  );
+}
+
+function testUserInformation(): void {
+  const prompt = buildAgySystemPrompt(INPUT);
+  assert.ok(prompt.includes("App Data Directory: /home/user/.pi/agent"));
+  assert.ok(prompt.includes("Conversation ID: 8f14e45f-ceea-467f-a5d4-1a2b3c4d5e6f"));
+  assert.ok(prompt.includes("Artifact Directory Path: /home/user/.pi/agent/artifacts"));
+  assert.ok(prompt.includes("/home/user/project"), "the working directory must survive");
+  assert.ok(prompt.includes("Answer in Russian."), "project instructions must reach the model");
+}
+
+function testEmptySkillCatalogue(): void {
+  const prompt = buildAgySystemPrompt({
+    ...INPUT,
+    systemPromptText: "<rules>\nBe concise.\n</rules>",
+    skillBlocks: [],
+  });
+  assert.ok(prompt.startsWith("<identity>"));
+  assert.ok(prompt.endsWith("</user_information>"));
+  assert.ok(!prompt.includes("<skills>"), "an empty catalogue must not emit an empty section");
+}
+
+function testRendererSkipsEmptySections(): void {
+  const rendered = renderAgyPrompt({ identity: "a", user_information: "b" });
+  assert.equal(rendered, "<identity>\na\n</identity>\n\n<user_information>\nb\n</user_information>");
+}
+
+function testBlockSplitKeepsAttributes(): void {
+  const { preamble, blocks } = splitPromptBlocks(
+    'preamble line\n<a>\nbody a\n</a>\n<project_instructions path="/x">\ninstructions\n</project_instructions>',
+  );
+  assert.equal(preamble, "preamble line");
+  assert.deepEqual(
+    blocks.map((block) => block.tag),
+    ["a", "project_instructions"],
+  );
+  assert.equal(blocks[1]!.body, "instructions");
+}
+
+function withShapeEnv(value: string | undefined, body: () => void): void {
+  const saved = process.env.ANTIGRAVITY_AGY_PROMPT_SHAPE;
+  if (value === undefined) delete process.env.ANTIGRAVITY_AGY_PROMPT_SHAPE;
+  else process.env.ANTIGRAVITY_AGY_PROMPT_SHAPE = value;
+  try {
+    body();
+  } finally {
+    if (saved === undefined) delete process.env.ANTIGRAVITY_AGY_PROMPT_SHAPE;
+    else process.env.ANTIGRAVITY_AGY_PROMPT_SHAPE = saved;
+  }
+}
+
+function testEscapeHatch(): void {
+  for (const value of ["off", "0", "false", "no"]) {
+    withShapeEnv(value, () => assert.equal(agyPromptShapeEnabled(), false, `${value} disables`));
+  }
+  withShapeEnv(undefined, () => assert.equal(agyPromptShapeEnabled(), true, "unset keeps it"));
+  withShapeEnv("1", () => assert.equal(agyPromptShapeEnabled(), true));
+}
+
+/**
+ * The contract the wire sees: `buildRequest` emits one part in the agy shape, the
+ * guard inside its own section, and the escape hatch restores the old two parts.
+ */
+function testRequestIntegration(): void {
+  // SAFETY: buildRequest reads only id, api, provider, and maxTokens off the model.
+  const model = {
+    id: "gemini-4-hydrogen-medium",
+    name: "Gemini 4 Hydrogen Medium",
+    api: "antigravity",
+    provider: "antigravity",
+    baseUrl: "https://cloudcode-pa.googleapis.com",
+    maxTokens: 8192,
+  } as unknown as Model<Api>;
+  // SAFETY: buildRequest reads systemPrompt and messages off the context.
+  const context = {
+    systemPrompt: INPUT.systemPromptText,
+    messages: [{ role: "user", content: "hello", timestamp: 0 }],
+  } as unknown as Context;
+
+  withShapeEnv(undefined, () => {
+    const built = buildRequest(model, context, "test-project", {}, "gemini-4-hydrogen-medium");
+    const parts = built.request.systemInstruction?.parts ?? [];
+    assert.equal(parts.length, 1, "agy sends one part; the shaped client must too");
+    const text = parts[0] && "text" in parts[0] ? parts[0].text : "";
+    assert.deepEqual(tags(text), AGY_PROMPT_ORDER.slice(0, tags(text).length));
+    const guard = text.indexOf(ANTIGRAVITY_NO_PREAMBLE_INSTRUCTION.slice(0, 40));
+    const start = text.indexOf("<final_answer_accuracy>");
+    const end = text.indexOf("</final_answer_accuracy>");
+    assert.ok(guard > start && guard < end, "the guard must ride inside its section on the wire");
+    assert.ok(!text.includes("pi-coding-agent"));
+  });
+
+  withShapeEnv("0", () => {
+    const built = buildRequest(model, context, "test-project", {}, "gemini-4-hydrogen-medium");
+    const parts = built.request.systemInstruction?.parts ?? [];
+    assert.equal(parts.length, 2, "the escape hatch keeps the legacy prompt-plus-guard pair");
+  });
+}
+
+testOrderAndShape();
+testForbiddenIdentifiers();
+testGuardPlacement();
+testUserInformation();
+testEmptySkillCatalogue();
+testRendererSkipsEmptySections();
+testBlockSplitKeepsAttributes();
+testEscapeHatch();
+testRequestIntegration();
+
+const sample = buildAgySystemPrompt(INPUT);
+console.log(`agy-prompt: ${tags(sample).length} sections, ${sample.length} chars`);
+console.log(`sections: ${tags(sample).join(", ")}`);
+console.log("test-agy-prompt: all assertions passed");

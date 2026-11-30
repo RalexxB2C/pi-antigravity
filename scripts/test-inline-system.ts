@@ -11,6 +11,10 @@ import {
 } from "../src/stream/stream.ts";
 import type { GeminiContent } from "../src/types/types.ts";
 
+// Placement is what this file asserts; the prompt's own shape lives in
+// scripts/test-agy-prompt.ts, so pin the legacy two-part instruction here.
+process.env.ANTIGRAVITY_AGY_PROMPT_SHAPE = "0";
+
 /**
  * `ANTIGRAVITY_INLINE_SYSTEM` folds the system prompt into the first user turn and omits
  * `systemInstruction`. Placement is opt-in: the consumer endpoint accepts a native

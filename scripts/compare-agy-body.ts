@@ -38,12 +38,8 @@ const INFO_PATHS = new Set(["request.systemInstruction.parts[0].text", "project"
  */
 const ACCEPTED = new Map<string, string>([
   [
-    "request.systemInstruction.parts.length",
-    "pi sends its own prompt as one part and the no-preamble guard as a second; agy sends one part",
-  ],
-  [
     "request.tools[0].functionDeclarations.length",
-    "pi tools outside agy's fifteen ride call_mcp_tool, so the three MCP carrier declarations are always sent",
+    "pi tools outside agy's own names ride call_mcp_tool, so the MCP carrier declarations are always sent",
   ],
 ]);
 
@@ -269,13 +265,19 @@ function normalizeLabels(value: JsonValue): JsonValue {
   return out;
 }
 
-/** The prompt is client-specific; only its placement and part count are shape. */
+/**
+ * The prompt is client-specific, but its section skeleton is not: reduce each part
+ * to its tag list so a wrong section, a missing section, or a wrong order shows up
+ * as a structural difference instead of hiding behind a length marker.
+ */
 function normalizeSystemInstruction(value: JsonValue): JsonValue {
   if (!isRecord(value) || !Array.isArray(value.parts)) return normalize(value);
   const normalized = value.parts.map((part) => {
     const text = isRecord(part) ? part.text : undefined;
     if (typeof text === "string" && PROMPT_MARKER.test(text)) return { text };
-    return { text: typeof text === "string" ? `<system-prompt:${text.length}>` : "<part>" };
+    if (typeof text !== "string") return { text: "<part>" };
+    const sections = [...text.matchAll(/^<([a-z_]+)>$/gm)].map((match) => match[1]!);
+    return { text: sections.length > 0 ? `<sections:${sections.join(",")}>` : "<unnamed>", sections };
   });
   return { ...value, parts: normalized };
 }

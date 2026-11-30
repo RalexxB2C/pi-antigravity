@@ -13,6 +13,10 @@ import {
 } from "../src/stream/stream.js";
 import { ANTIGRAVITY_MODELS } from "../src/models/index.js";
 
+// Retry and capacity mechanics with a long prompt; the prompt's own shape is
+// covered by scripts/test-agy-prompt.ts, so keep this file on the legacy pair.
+process.env.ANTIGRAVITY_AGY_PROMPT_SHAPE = "0";
+
 const isolatedHome = mkdtempSync(join(tmpdir(), "antigravity-capacity-test-"));
 const savedFetch = globalThis.fetch;
 const savedEnv = {

@@ -34,6 +34,11 @@ import {
   toInt64SessionId,
 } from "../src/utils/util.js";
 
+// Transport mechanics, not prompt shape: the agy section shape has its own test
+// (scripts/test-agy-prompt.ts), so this file keeps asserting placement on the
+// legacy two-part instruction.
+process.env.ANTIGRAVITY_AGY_PROMPT_SHAPE = "0";
+
 function fail(message: string): never {
   throw new Error(message);
 }
