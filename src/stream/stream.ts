@@ -1154,7 +1154,8 @@ export function buildRequest(
   }
 
   const generationConfig: GeminiGenerationConfig = {};
-  if (options.temperature !== undefined) generationConfig.temperature = options.temperature;
+  // agy never sends temperature: sampling is fixed server-side per model, and a
+  // caller-supplied value only moves the wire shape away from the CLI.
   const thinking = getThinkingConfig(runtimeModel, options.reasoning ?? "off");
   if (thinking) generationConfig.thinkingConfig = thinking;
   const maxAllowed = getMaxOutputTokens(model.id, runtimeModel);

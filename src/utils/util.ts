@@ -32,6 +32,8 @@ export function asString(value: unknown): string | undefined {
 
 export function sanitizeText(text: unknown): string {
   const str = String(text ?? "");
+  // SAFETY: `String.prototype.toWellFormed` is newer than the target lib types, so the
+  // method is probed dynamically; a missing method is handled by the typeof guard below.
   const toWellFormed = (str as unknown as { toWellFormed?: () => string }).toWellFormed;
   if (typeof toWellFormed === "function") {
     return toWellFormed.call(str);
@@ -189,9 +191,12 @@ export function antigravityRequestEnvelope(
   const nonGeminiLabel = isNonGemini ? "true" : "false";
 
   const labels: Record<string, string> = {
+    cascade_id: agentId,
     last_step_index: lastStepIndex,
     request_id: `${trajectoryId}-${requestIndex}`,
+    root_cascade_id: agentId,
     trajectory_id: trajectoryId,
+    trajectory_source: "CORTEX_TRAJECTORY_SOURCE_CLI",
     used_claude: claudeLabel,
     used_claude_conservative: claudeLabel,
     used_non_gemini_model: nonGeminiLabel,
