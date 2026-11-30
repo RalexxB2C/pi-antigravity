@@ -49,7 +49,10 @@ const PI_BY_AGY: Record<string, string> = {
   write_file: "write",
   edit_file: "edit",
   run_command: "bash",
-  search_web: "web_search",
+  // agy's search is the Antigravity grounding endpoint, which is Pi's google_search
+  // tool here. Pi core also ships a web_search tool backed by its own provider; mapping
+  // agy's name onto that one would send the model's searches to the wrong backend.
+  search_web: "google_search",
   ask_question: "ask_user_question",
 };
 
@@ -129,8 +132,8 @@ const TO_PI_ARGS: Record<string, (args: Record<string, unknown>) => Record<strin
     if (timeout !== undefined) out.timeout = timeout;
     return out;
   },
+  // agy declares only a query and a domain hint; the grounding tool has no domain knob.
   search_web: (args) => ({ query: asString(args.query) }),
-  ask_question: (args) => (Array.isArray(args.questions) ? { questions: args.questions } : args),
 };
 
 /** Pi arguments → agy arguments, for calls replayed onto the wire. */
@@ -164,7 +167,15 @@ const TO_AGY_ARGS: Record<
     toolSummary: "",
     WaitMsBeforeAsync: 0,
   }),
-  search_web: (args) => ({ query: asString(args.query) }),
+  // Extra grounding arguments (instruction, urls) have no slot in agy's declaration,
+  // so those calls keep the generic carrier instead of losing them.
+  search_web: (args) => {
+    const urls = args.urls;
+    const instruction = args.instruction;
+    if (Array.isArray(urls) && urls.length > 0) return undefined;
+    if (typeof instruction === "string" && instruction.trim().length > 0) return undefined;
+    return { query: asString(args.query) };
+  },
   ask_question: (args) =>
     Array.isArray(args.questions) ? { questions: args.questions } : undefined,
 };

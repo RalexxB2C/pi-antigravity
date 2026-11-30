@@ -42,6 +42,7 @@ testArgumentsTranslateToPi();
 testArgumentsTranslateToAgy();
 testEveryPiToolStaysReachable();
 testRoundTripThroughTheGenericCarrier();
+testSearchMapsToTheGroundingTool();
 testRequestFieldOrderMatchesTheCli();
 testFacadeCanBeTurnedOff();
 restoreEnv();
@@ -145,6 +146,26 @@ function testRoundTripThroughTheGenericCarrier(): void {
   // some other tool with the model's arguments.
   assert.equal(toPiCall("swarm", {}), undefined);
   assert.equal(toPiCall("update_steps", { steps: [] }), undefined);
+}
+
+function testSearchMapsToTheGroundingTool(): void {
+  // Pi core also ships a `web_search` tool on its own provider. agy's search is the
+  // grounding endpoint, which only the Antigravity search client serves, so the
+  // declaration must resolve there and not to Pi's backend.
+  assert.deepEqual(toPiCall("search_web", { query: "bitcoin" }), {
+    name: "google_search",
+    args: { query: "bitcoin" },
+  });
+  assert.equal(agyNameFor("google_search"), "search_web");
+  assert.deepEqual(toAgyCall("google_search", { query: "bitcoin" }), {
+    name: "search_web",
+    args: { query: "bitcoin" },
+  });
+  // A grounding call with urls or an instruction has no slot in the declaration.
+  assert.deepEqual(toAgyCall("google_search", { query: "q", urls: ["https://a.test"] }), {
+    name: CALL_MCP_TOOL,
+    args: { ServerName: "pi", ToolName: "google_search", Arguments: { query: "q", urls: ["https://a.test"] } },
+  });
 }
 
 function testRequestFieldOrderMatchesTheCli(): void {
