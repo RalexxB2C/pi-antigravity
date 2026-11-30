@@ -55,7 +55,16 @@ export function hydrateAntigravityCatalog(stored: unknown): number {
   if (!isRecord(persisted)) return 0;
 
   if (isStringMap(persisted.modelEnums)) restoreDynamicModelEnums(persisted.modelEnums);
-  if (isCatalog(persisted.catalog)) applyAntigravityCatalog(persisted.catalog);
+  if (isCatalog(persisted.catalog)) {
+    const { models, routing } = persisted.catalog;
+    applyAntigravityCatalog({
+      models: models.map((model) => ({
+        ...model,
+        name: model.name.replace(/ \(Antigravity\)$/, ""),
+      })),
+      routing,
+    });
+  }
   return typeof persisted.checkedAt === "number" && persisted.checkedAt > 0
     ? persisted.checkedAt
     : 0;
@@ -129,6 +138,8 @@ export async function refreshAntigravityModels(
             schemaVersion: CATALOG_SCHEMA_VERSION,
             credentialKey,
           } satisfies PersistedAntigravityCatalog,
+          // SAFETY: pi stores provider entries verbatim; the catalog lives under its own
+          // namespaced key beside the model list, which is all ModelsStoreEntry declares.
         } as unknown as ModelsStoreEntry,
       });
       return next.models;
@@ -147,6 +158,7 @@ function isCatalog(value: unknown): value is AntigravityCatalog {
     isRecord(value) &&
     Array.isArray(value.models) &&
     value.models.length > 0 &&
+    value.models.every((model) => isRecord(model) && typeof model.name === "string") &&
     isRecord(value.routing)
   );
 }
