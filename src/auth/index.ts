@@ -15,7 +15,9 @@ export type { OAuthCredentials, OAuthLoginCallbacks } from "./oauth.js";
 export {
   activateAccount,
   failoverToNextAccount,
+  isTokenSuspended,
   listAccounts,
+  markTokenSuspended,
   rememberAccount,
   removeAccount,
   updateRememberedAccount,

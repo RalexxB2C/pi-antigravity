@@ -7,8 +7,10 @@ process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "pi-antigravity-acc
 const {
   activateAccount,
   failoverToNextAccount,
+  isTokenSuspended,
   listAccounts,
   loadAccountStore,
+  markTokenSuspended,
   rememberAccount,
   removeAccount,
   updateRememberedAccount,
@@ -119,10 +121,57 @@ async function testRemovesAccount(): Promise<void> {
   );
 }
 
+async function testSuspensionMarkSkipsLogin(): Promise<void> {
+  rememberAccount(account("susp@example.com", "refresh-susp"));
+  rememberAccount(account("ok@example.com", "refresh-ok"));
+  await activateAccount("susp@example.com");
+  markTokenSuspended("access-susp@example.com");
+  assert(isTokenSuspended("access-susp@example.com"), "a suspended login was not recorded");
+  assert(
+    listAccounts().some((entry) => entry.email === "susp@example.com" && entry.suspended),
+    "the listing hides the suspension",
+  );
+
+  const next = await failoverToNextAccount(new Set());
+  assert(next?.token !== "access-susp@example.com", "failover returned the suspended login");
+  assert(next?.token, "failover did not return a usable login");
+
+  // With every remaining login marked, the door stays open rather than reporting none.
+  const store = loadAccountStore();
+  const tried = new Set(
+    Object.values(store.accounts)
+      .filter((entry) => entry.accountId !== "susp@example.com")
+      .map((entry) => entry.access),
+  );
+  const fallback = await failoverToNextAccount(tried);
+  assert(
+    fallback?.token === "access-susp@example.com",
+    "a fully marked store reported no account",
+  );
+
+  // Switching to the marked login by hand is the override.
+  const reactivated = await activateAccount("susp@example.com");
+  assert(reactivated.email === "susp@example.com", "manual activation of a marked login failed");
+  assert(!isTokenSuspended("access-susp@example.com"), "a manual switch did not clear the mark");
+
+  // The mark expires on its own so a lifted suspension is retried.
+  markTokenSuspended("access-susp@example.com");
+  const storePath = join(process.env.PI_CODING_AGENT_DIR!, "antigravity-accounts.json");
+  const raw = JSON.parse(readFileSync(storePath, "utf8")) as {
+    accounts: Record<string, { suspendedAt?: number }>;
+  };
+  const marked = raw.accounts["susp@example.com"];
+  assert(marked, "the suspended account is missing from the store");
+  marked.suspendedAt = Date.now() - 25 * 60 * 60 * 1000;
+  writeFileSync(storePath, JSON.stringify(raw));
+  assert(!isTokenSuspended("access-susp@example.com"), "an expired mark still blocks the login");
+}
+
 await testStoresAndSwitchesAccounts();
 testKeepsRotatedRefreshTokens();
 await testNumericSelectorIgnoresDigitEmails();
 await testPreservesOtherAuthProviders();
 await testQuotaFailoverSkipsTriedTokens();
 await testRemovesAccount();
+await testSuspensionMarkSkipsLogin();
 console.log("accounts tests: ok");

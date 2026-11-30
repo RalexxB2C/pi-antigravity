@@ -252,10 +252,12 @@ export default function (pi: ExtensionAPI): void {
           );
           return;
         }
-        const lines = accounts.map(
-          (account, index) =>
-            `${account.active ? "* " : "  "}${index + 1}. ${account.email || account.accountId}`,
-        );
+        const lines = accounts.map((account, index) => {
+          const marker = account.active ? "* " : "  ";
+          const label = account.email || account.accountId;
+          const state = account.suspended ? " (suspended)" : "";
+          return `${marker}${index + 1}. ${label}${state}`;
+        });
         emitCommandOutput(
           ctx,
           `${lines.join("\n")}\nUse /antigravity.accounts switch <index|email> or /antigravity.accounts remove <index|email>.`,

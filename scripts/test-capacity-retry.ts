@@ -301,6 +301,34 @@ try {
     "the retry did not use the other stored login",
   );
 
+  // Once a login carries the suspension mark, the next turn starts on a usable
+  // login instead of spending a request on the suspended one.
+  const { markTokenSuspended, rememberAccount: rememberSuspended } = await import(
+    "../src/auth/accounts.ts"
+  );
+  rememberSuspended({
+    email: "burned@example.com",
+    access: "test",
+    refresh: "refresh-burned",
+    expires: Date.now() + 10 * 60_000,
+    projectId: "burned-project",
+  });
+  markTokenSuspended("test");
+  clearCapacityRouteCache();
+  const startTokens: string[] = [];
+  globalThis.fetch = (async (_url, init) => {
+    const auth = new Headers(init?.headers as HeadersInit).get("authorization") ?? "";
+    startTokens.push(auth);
+    return new Response(OK_STREAM);
+  }) as typeof fetch;
+  const startedHealthy = await streamAntigravity(model, { messages: [] }, options).result();
+  assert.equal(startedHealthy.stopReason, "stop", startedHealthy.errorMessage);
+  assert.equal(startTokens.length, 1, `expected a single request (calls=${startTokens.length})`);
+  assert.ok(
+    startTokens[0]?.includes("access-rescue"),
+    "the turn still started on the suspended login",
+  );
+
   assert.equal(isGenericResourceExhausted("Resource has been exhausted (e.g. check quota)."), true);
 } finally {
   restoreEnv();

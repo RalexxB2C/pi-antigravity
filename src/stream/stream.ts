@@ -12,7 +12,7 @@ import {
 } from "@earendil-works/pi-ai";
 // Namespace import: transcript helpers exist on pi-ai >= 0.86; resolved at runtime.
 import * as piAi from "@earendil-works/pi-ai";
-import { failoverToNextAccount } from "../auth/accounts.js";
+import { failoverToNextAccount, isTokenSuspended, markTokenSuspended } from "../auth/accounts.js";
 import {
   antigravityHeaders,
   endpointCandidates,
@@ -2066,6 +2066,12 @@ export function streamAntigravity(
     const output = createOutput(model);
     try {
       let creds = parseApiKey(opts.apiKey);
+      // A login Google suspended cannot serve this turn: start on a usable one
+      // instead of spending a doomed request first.
+      if (isTokenSuspended(creds.token)) {
+        const healthy = await failoverToNextAccount(new Set([creds.token]));
+        if (healthy) creds = healthy;
+      }
       const triedAccessTokens = new Set<string>([creds.token]);
       const enterpriseTarget = resolveEnterpriseTarget();
       const primaryEndpoint = enterpriseTarget?.host ?? endpointCandidates()[0];
@@ -2360,9 +2366,11 @@ export function streamAntigravity(
           const friendly = friendlyAntigravityError(response?.status, lastText);
           // A quota wall and a suspended login are both account-scoped: the next
           // stored login may still serve this request, so switch before failing.
+          const suspended = isTermsSuspension(response?.status, lastText);
+          // Mark it so later turns stop starting on this login.
+          if (suspended) markTokenSuspended(creds.token);
           const accountWall =
-            isTermsSuspension(response?.status, lastText) ||
-            (response?.status === 429 && /Quota reached\./i.test(friendly));
+            suspended || (response?.status === 429 && /Quota reached\./i.test(friendly));
           if (accountWall) {
             const next = await failoverToNextAccount(triedAccessTokens);
             if (next) {

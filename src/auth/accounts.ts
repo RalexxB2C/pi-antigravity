@@ -10,11 +10,15 @@ import { refreshAntigravityToken } from "./oauth.js";
 const ACCOUNTS_FILE = "antigravity-accounts.json";
 const AUTH_FILE = "auth.json";
 const REFRESH_SKEW_MS = 5 * 60 * 1000;
+// A suspended login stays marked this long. The mark spares later turns a doomed
+// request; the cooldown expires on its own so a lifted suspension is retried.
+const SUSPENSION_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
 export type StoredAccount = AntigravityOAuthCredentials & {
   accountId: string;
   addedAt: number;
   lastUsedAt: number;
+  suspendedAt?: number;
 };
 
 type AccountsFile = {
@@ -28,6 +32,7 @@ export type AccountSummary = {
   email?: string;
   active: boolean;
   lastUsedAt: number;
+  suspended: boolean;
 };
 
 function agentDir(): string {
@@ -118,6 +123,8 @@ function accountFromCredentials(
     ...credentials,
     accountId: existing?.accountId || accountIdFor(credentials),
     addedAt: existing?.addedAt || now,
+    // A rotated token is not an unban: the suspension mark survives a refresh.
+    ...(existing?.suspendedAt !== undefined ? { suspendedAt: existing.suspendedAt } : {}),
     lastUsedAt: now,
   };
 }
@@ -244,12 +251,40 @@ export function listAccounts(): AccountSummary[] {
     email: account.email,
     active: account.accountId === store.activeAccountId,
     lastUsedAt: account.lastUsedAt,
+    suspended: isMarkedSuspended(account),
   }));
 }
 
 async function ensureFresh(account: StoredAccount): Promise<StoredAccount> {
   if (account.access && account.expires > Date.now() + REFRESH_SKEW_MS) return account;
   return accountFromCredentials(await refreshAntigravityToken(account), account);
+}
+
+/**
+ * A suspended login is account-scoped, not request-scoped: the account keeps a mark
+ * while the cooldown runs, so the next turn does not spend a request on it.
+ */
+function isMarkedSuspended(account: StoredAccount, now = Date.now()): boolean {
+  if (typeof account.suspendedAt !== "number") return false;
+  return now - account.suspendedAt < SUSPENSION_COOLDOWN_MS;
+}
+
+export function isTokenSuspended(token: string): boolean {
+  return Object.values(loadAccountStore().accounts).some(
+    (account) => account.access === token && isMarkedSuspended(account),
+  );
+}
+
+export function markTokenSuspended(token: string): void {
+  const store = loadAccountStore();
+  let changed = false;
+  for (const account of Object.values(store.accounts)) {
+    if (account.access !== token) continue;
+    account.suspendedAt = Date.now();
+    store.accounts[account.accountId] = account;
+    changed = true;
+  }
+  if (changed) saveAccountStore(store);
 }
 
 function apiKeyFor(account: StoredAccount): AntigravityApiKey {
@@ -269,6 +304,8 @@ export async function activateAccount(selector: string): Promise<StoredAccount> 
   if (!existing) throw new Error(`Antigravity account not found: ${selector}`);
   const account = await ensureFresh(existing);
   account.lastUsedAt = Date.now();
+  // Switching to a marked login by hand is the override: retry it from scratch.
+  delete account.suspendedAt;
   store.accounts[account.accountId] = account;
   store.activeAccountId = account.accountId;
   saveAccountStore(store);
@@ -306,9 +343,11 @@ export async function failoverToNextAccount(
 ): Promise<AntigravityApiKey | undefined> {
   syncCurrentAuth();
   const store = loadAccountStore();
-  const candidates = sortedAccounts(store).filter(
-    (account) => !triedAccessTokens.has(account.access),
-  );
+  const untried = sortedAccounts(store).filter((account) => !triedAccessTokens.has(account.access));
+  // Try logins without a suspension mark first; if every remaining login carries one,
+  // try them anyway instead of reporting no account for a wall we cannot verify.
+  const usable = untried.filter((account) => !isMarkedSuspended(account));
+  const candidates = usable.length > 0 ? usable : untried;
   for (const candidate of candidates) {
     try {
       const account = await ensureFresh(candidate);
