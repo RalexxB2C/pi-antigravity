@@ -1325,6 +1325,18 @@ function isTermsSuspension(status: number | undefined, text: string): boolean {
 }
 
 /**
+ * Whether a turn may switch to another stored login on its own. Off by default:
+ * automatic cross-account failover rotates Google accounts behind the user's back,
+ * which is both a surprise and a Terms of Service risk. `ANTIGRAVITY_ACCOUNT_FAILOVER=1`
+ * (or `true` / `on` / `yes`) lets a quota wall or a suspended login move the request
+ * to the next stored account; otherwise `/antigravity.accounts switch` does it by hand.
+ */
+export function isAccountFailoverEnabled(): boolean {
+  const raw = antigravityEnv("ACCOUNT_FAILOVER")?.trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "on" || raw === "yes";
+}
+
+/**
  * Generic capacity 429 with no reset hint. Dead tiers and live-but-throttled
  * tiers share this body (#89, #122, #125). Callers decide whether to walk
  * endpoints and sibling tiers; the public error stays non-retryable for Pi
@@ -2067,8 +2079,8 @@ export function streamAntigravity(
     try {
       let creds = parseApiKey(opts.apiKey);
       // A login Google suspended cannot serve this turn: start on a usable one
-      // instead of spending a doomed request first.
-      if (isTokenSuspended(creds.token)) {
+      // when automatic failover is enabled, instead of spending a doomed request.
+      if (isAccountFailoverEnabled() && isTokenSuspended(creds.token)) {
         const healthy = await failoverToNextAccount(new Set([creds.token]));
         if (healthy) creds = healthy;
       }
@@ -2364,15 +2376,18 @@ export function streamAntigravity(
             }
           }
           const friendly = friendlyAntigravityError(response?.status, lastText);
-          // A quota wall and a suspended login are both account-scoped: the next
-          // stored login may still serve this request, so switch before failing.
+          // A quota wall and a suspended login are both account-scoped: when
+          // cross-account failover is enabled the next stored login may still serve
+          // this request, so switch before failing.
           const suspended = isTermsSuspension(response?.status, lastText);
           // Mark it so later turns stop starting on this login.
           if (suspended) markTokenSuspended(creds.token);
           const accountWall =
             suspended || (response?.status === 429 && /Quota reached\./i.test(friendly));
           if (accountWall) {
-            const next = await failoverToNextAccount(triedAccessTokens);
+            const next = isAccountFailoverEnabled()
+              ? await failoverToNextAccount(triedAccessTokens)
+              : undefined;
             if (next) {
               triedAccessTokens.add(next.token);
               creds = next;

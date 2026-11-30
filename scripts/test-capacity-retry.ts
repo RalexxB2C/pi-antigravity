@@ -28,6 +28,8 @@ const savedEnv = {
   NOAGY_CAPACITY_BACKOFF_MS: process.env.NOAGY_CAPACITY_BACKOFF_MS,
   ANTIGRAVITY_CAPACITY_ATTEMPTS: process.env.ANTIGRAVITY_CAPACITY_ATTEMPTS,
   NOAGY_CAPACITY_ATTEMPTS: process.env.NOAGY_CAPACITY_ATTEMPTS,
+  ANTIGRAVITY_ACCOUNT_FAILOVER: process.env.ANTIGRAVITY_ACCOUNT_FAILOVER,
+  NOAGY_ACCOUNT_FAILOVER: process.env.NOAGY_ACCOUNT_FAILOVER,
   ANTIGRAVITY_BASE_URL: process.env.ANTIGRAVITY_BASE_URL,
   NOAGY_BASE_URL: process.env.NOAGY_BASE_URL,
   ANTIGRAVITY_RUNTIME_MODEL: process.env.ANTIGRAVITY_RUNTIME_MODEL,
@@ -41,6 +43,8 @@ process.env.PI_CODING_AGENT_DIR = isolatedHome;
 process.env.ANTIGRAVITY_NO_PREWARM = "1";
 delete process.env.NOAGY_CAPACITY_BACKOFF_MS;
 delete process.env.NOAGY_CAPACITY_ATTEMPTS;
+delete process.env.ANTIGRAVITY_ACCOUNT_FAILOVER;
+delete process.env.NOAGY_ACCOUNT_FAILOVER;
 delete process.env.ANTIGRAVITY_BASE_URL;
 delete process.env.NOAGY_BASE_URL;
 delete process.env.ANTIGRAVITY_RUNTIME_MODEL;
@@ -284,6 +288,35 @@ try {
     expires: Date.now() + 10 * 60_000,
     projectId: "rescue-project",
   });
+
+  // Cross-account failover is opt-in: with the flag unset a wall stays on the login
+  // that hit it even though another stored login could serve the request.
+  clearCapacityRouteCache();
+  const offTokens: string[] = [];
+  globalThis.fetch = (async (_url, init) => {
+    offTokens.push(new Headers(init?.headers as HeadersInit).get("authorization") ?? "");
+    return new Response(TOS_403, { status: 403, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  const stayedOnSuspended = await streamAntigravity(model, { messages: [] }, options).result();
+  assert.equal(stayedOnSuspended.stopReason, "error");
+  assert.match(stayedOnSuspended.errorMessage ?? "", /Terms of Service/i);
+  assert.equal(offTokens.length, 1, `failover is off by default (calls=${offTokens.length})`);
+
+  clearCapacityRouteCache();
+  const offQuotaTokens: string[] = [];
+  globalThis.fetch = (async (_url, init) => {
+    offQuotaTokens.push(new Headers(init?.headers as HeadersInit).get("authorization") ?? "");
+    return new Response(
+      '{"error":{"code":429,"message":"Individual quota reached. Resets in 2h.","status":"RESOURCE_EXHAUSTED"}}',
+      { status: 429 },
+    );
+  }) as typeof fetch;
+  const stayedOnQuota = await streamAntigravity(model, { messages: [] }, options).result();
+  assert.equal(stayedOnQuota.stopReason, "error");
+  assert.match(stayedOnQuota.errorMessage ?? "", /Quota reached/);
+  assert.equal(offQuotaTokens.length, 1, `a quota wall stays put (calls=${offQuotaTokens.length})`);
+
+  process.env.ANTIGRAVITY_ACCOUNT_FAILOVER = "1";
   clearCapacityRouteCache();
   const tokensSeen: string[] = [];
   globalThis.fetch = (async (_url, init) => {
