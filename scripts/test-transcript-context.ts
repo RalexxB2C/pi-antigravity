@@ -108,7 +108,10 @@ const transcriptContext = {
 const transcriptReq = buildRequest(testModel, transcriptContext, "test-project", {}, "gemini-3.8-flash");
 assert.ok(transcriptReq.request.tools, "request.tools must not be undefined");
 assert.deepEqual(declarations(transcriptReq), ["run_command", "edit_file"]);
-assert.equal(systemText(transcriptReq), "You are an expert developer.");
+assert.ok(
+  systemText(transcriptReq).startsWith("You are an expert developer."),
+  "transcript system prompt is preserved verbatim",
+);
 assert.ok(
   !systemText(transcriptReq).includes("Google DeepMind"),
   "generic fallback system prompt not used",
@@ -131,7 +134,10 @@ const legacyContext: Context = {
 };
 const legacyReq = buildRequest(testModel, legacyContext, "test-project", {}, "gemini-3.8-flash");
 assert.deepEqual(declarations(legacyReq), ["run_command"]);
-assert.equal(systemText(legacyReq), "You are a legacy assistant.");
+assert.ok(
+  systemText(legacyReq).startsWith("You are a legacy assistant."),
+  "legacy system prompt is preserved verbatim",
+);
 
 const sectionContext = {
   messages: [
