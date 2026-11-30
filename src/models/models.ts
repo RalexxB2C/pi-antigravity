@@ -678,10 +678,6 @@ export function getThinkingConfig(
       ? { includeThoughts: false }
       : { includeThoughts: true, thinkingLevel };
   }
-  if (modelId.startsWith("claude-")) {
-    if (!effort || effort === "off") return { includeThoughts: false, thinkingBudget: 0 };
-    return { includeThoughts: true, thinkingBudget: 1024 };
-  }
   if (modelId.startsWith("gpt-oss-")) {
     if (!effort || effort === "off") return { includeThoughts: false, thinkingBudget: 0 };
     return { includeThoughts: true, thinkingBudget: 8192 };

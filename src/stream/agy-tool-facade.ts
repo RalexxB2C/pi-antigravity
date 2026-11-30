@@ -170,25 +170,6 @@ const TO_AGY_ARGS: Record<
     Array.isArray(args.questions) ? { questions: args.questions } : undefined,
 };
 
-/** `call_mcp_tool` declaration, kept for callers that build the carrier alone. */
-export function callMcpToolSchema(): Record<string, unknown> {
-  return {
-    type: "OBJECT",
-    properties: {
-      ServerName: {
-        type: "STRING",
-        description: "Server that owns the tool. Use `pi` for this client's own tools.",
-      },
-      ToolName: { type: "STRING", description: "Name of the tool to call." },
-      Arguments: {
-        type: "OBJECT",
-        description: "Arguments for the tool, as documented by the tool's own schema.",
-      },
-    },
-    required: ["ServerName", "ToolName"],
-  };
-}
-
 function asString(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
