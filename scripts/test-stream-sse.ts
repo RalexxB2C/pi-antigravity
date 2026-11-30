@@ -323,6 +323,61 @@ async function main() {
     `input clamps at zero, got ${overCachedRun.output.usage.input}`,
   );
 
+  // agy answers a functionCall turn as text, then the call, then an empty text part
+  // before STOP. The block order must survive that, and the empty tail must not
+  // become a third block the next request would send back.
+  const agyOrderBody =
+    sse({
+      response: { candidates: [{ content: { parts: [{ text: "I will run it." }] } }] },
+    }) +
+    sse({
+      response: {
+        candidates: [
+          {
+            content: {
+              parts: [{ thoughtSignature: "sig-call", functionCall: { name: "run_command", args: { CommandLine: "echo 1" } } }],
+            },
+          },
+        ],
+      },
+    }) +
+    sse({
+      response: {
+        candidates: [{ content: { parts: [{ text: "" }] }, finishReason: "STOP" }],
+      },
+    });
+  for (const size of [1, 4, 17, agyOrderBody.length]) {
+    const order = await run(splitEvery(agyOrderBody, size));
+    const kinds = order.output.content.map((b) => b.type).join(",");
+    assert(kinds === "text,toolCall", `agy frame order (chunk ${size}): blocks ${kinds}`);
+    const first = order.output.content[0] as { text?: string };
+    assert(first.text === "I will run it.", `agy frame order (chunk ${size}): text`);
+    assert(order.output.stopReason === "toolUse", `agy frame order (chunk ${size}): stopReason`);
+  }
+
+  // A signature-only empty text part still belongs to the block it closes.
+  const signatureTail =
+    sse({ response: { candidates: [{ content: { parts: [{ text: "answer" }] } }] } }) +
+    sse({
+      response: {
+        candidates: [
+          {
+            content: { parts: [{ text: "", thoughtSignature: "sig-text" }] },
+            finishReason: "STOP",
+          },
+        ],
+      },
+    });
+  const signed = await run([signatureTail]);
+  assert(
+    signed.output.content.length === 1 && signed.output.content[0]?.type === "text",
+    `signature tail keeps one text block, got ${signed.output.content.length}`,
+  );
+  assert(
+    (signed.output.content[0] as { textSignature?: string }).textSignature === "sig-text",
+    "signature tail attaches the signature to the text block",
+  );
+
   console.log(`stream SSE: ${sizes.length} chunk-boundary cases passed`);
 }
 
