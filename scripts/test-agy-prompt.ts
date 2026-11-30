@@ -230,10 +230,10 @@ function testRequestIntegration(): void {
 }
 
 /**
- * A child process carries `PI_SUBAGENT_CHILD=1`. The capture of an agy 1.5.20
- * subagent turn shows a different section list in a different order and a shorter
- * tool namespace, so the child profile is asserted against that capture rather than
- * against the parent's shape.
+ * A child process carries `PI_SUBAGENT_CHILD=1`. A child request captured from a
+ * real `invoke_subagent` turn carries the parent's thirteen sections in the parent's
+ * order, with the parent's `<identity>`, plus one trailing `<subagent_reminder>`; only
+ * the reminder text differs. The child profile is asserted against that capture.
  */
 function withSubagentEnv<T>(body: () => T): T {
   const saved = process.env.PI_SUBAGENT_CHILD;
@@ -249,30 +249,35 @@ function withSubagentEnv<T>(body: () => T): T {
 function testSubagentPromptShape(): void {
   const prompt = withSubagentEnv(() => buildAgySystemPrompt(INPUT));
   assert.deepEqual(tags(prompt), [...AGY_SUBAGENT_PROMPT_ORDER]);
-  assert.equal(tags(prompt)[0], "user_information", "a child turn opens with user_information");
-  assert.equal(tags(prompt)[tags(prompt).length - 1], "subagent_reminder", "and closes with the reminder");
-  assert.ok(!prompt.includes("<identity>"), "a child turn carries no identity section");
+  assert.equal(tags(prompt)[0], "identity", "a child turn keeps the parent's opening section");
+  assert.equal(
+    tags(prompt)[tags(prompt).length - 1],
+    "subagent_reminder",
+    "and adds the reminder after <user_information>",
+  );
+  assert.ok(
+    prompt.startsWith("<identity>\nYou are Antigravity, a powerful agentic AI assistant"),
+    "the child identity is the parent identity, as captured",
+  );
   assert.ok(
     prompt.includes("Use read to open a file"),
-    "Pi's tool contract must survive the move into <guidelines>",
+    "Pi's tool contract stays in <identity> for a child too",
   );
   assert.ok(prompt.includes("App Data Directory: /home/user/.pi/agent"));
-  const reminder = prompt.indexOf("invoked by a caller agent");
+  const reminder = prompt.indexOf("running as a subagent");
   assert.ok(reminder > prompt.indexOf("<subagent_reminder>"), "the reminder must be a real body");
 }
 
 function testSubagentDeclarations(): void {
-  const declarations = withSubagentEnv(() =>
-    convertTools([{ name: "read", description: "r", parameters: {} } as never]),
-  );
-  const names = declarations?.[0]?.functionDeclarations.map((declaration) => declaration.name) ?? [];
-  assert.deepEqual(names, [
-    "send_message",
-    "read_file",
-    "search_web",
-    "schedule",
-    "manage_task",
-  ]);
+  const built = (): string[] =>
+    convertTools([{ name: "read", description: "r", parameters: {} } as never])?.[0]?.functionDeclarations.map(
+      (declaration) => declaration.name,
+    ) ?? [];
+  const parent = built();
+  const child = withSubagentEnv(built);
+  // The capture of a real `invoke_subagent` turn declares the parent's fifteen tools
+  // in the parent's order; only the system instruction gains a reminder.
+  assert.deepEqual(child, parent, "a child turn declares the parent tool set, unmodified");
 }
 
 testOrderAndShape();

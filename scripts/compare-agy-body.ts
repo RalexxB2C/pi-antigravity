@@ -28,6 +28,7 @@ type JsonValue = string | number | boolean | null | JsonValue[] | Json;
 const FIXTURE_DIR = join(import.meta.dirname, "fixtures", "agy");
 const AGENT_FIXTURE = join(FIXTURE_DIR, "agent-body.json");
 const SEARCH_FIXTURE = join(FIXTURE_DIR, "search-body.json");
+const SUBAGENT_FIXTURE = join(FIXTURE_DIR, "subagent-body.json");
 
 /** Paths whose values legitimately differ between two clients; reported, never fatal. */
 const INFO_PATHS = new Set(["request.systemInstruction.parts[0].text", "project"]);
@@ -40,6 +41,14 @@ const ACCEPTED = new Map<string, string>([
   [
     "request.tools[0].functionDeclarations.length",
     "pi tools outside agy's own names ride call_mcp_tool, so the MCP carrier declarations are always sent",
+  ],
+  [
+    "request.labels.keys",
+    "a child turn carries the caller's cascade id in `parent_cascade_id`; a Pi child is a separate process and has none, so only `subagent_type` is sent",
+  ],
+  [
+    "request.generationConfig.maxOutputTokens",
+    "we clamp to min(our runtime limit, Pi's model maxTokens); for an id outside our public catalog Pi's record caps the model at 65536 while agy sends the model's own 262144. A listed model sends its catalog max",
   ],
 ]);
 
@@ -59,15 +68,20 @@ function main(): void {
     return;
   }
   const oursAt = args.indexOf("--ours");
-  const bodies =
-    oursAt >= 0
-      ? runnerBodies(args[oursAt + 1] ?? fail("--ours needs a HAR path"))
-      : builtBodies();
+  const bodies: FoundBodies =
+    oursAt >= 0 ? findBodies(args[oursAt + 1] ?? fail("--ours needs a HAR path")) : builtBodies();
 
+  // A capture holds only the turns its run produced, so the pairs compared are the
+  // ones present on both sides and the rest are named rather than silently skipped.
   const pairs: Array<[string, JsonValue, JsonValue]> = [
     ["agent", bodies.agent, readFixture(AGENT_FIXTURE)],
     ["search", bodies.search, readFixture(SEARCH_FIXTURE)],
-  ];
+    ["subagent", bodies.subagent, readFixture(SUBAGENT_FIXTURE)],
+  ].filter(([, ours]) => ours !== undefined) as Array<[string, JsonValue, JsonValue]>;
+  const absent = ["agent", "search", "subagent"].filter(
+    (kind) => !pairs.some(([label]) => label === kind),
+  );
+  if (absent.length > 0) console.log(`not in this capture: ${absent.join(", ")}`);
   let fatal = 0;
   for (const [label, ours, agy] of pairs) {
     const differences = diffBodies(normalize(ours), normalize(agy));
@@ -132,7 +146,20 @@ const TOOLS = [
   { name: "google_search", description: "Search the web.", parameters: { type: "object" as const } },
 ].map((tool) => ({ ...tool, parameters: { ...tool.parameters, properties: {} } }));
 
-function builtBodies(): { agent: JsonValue; search: JsonValue } {
+interface Bodies {
+  agent: JsonValue;
+  search: JsonValue;
+  subagent: JsonValue;
+}
+
+/** A capture may hold only some of the turn kinds; each is optional here. */
+interface FoundBodies {
+  agent?: Json;
+  search?: Json;
+  subagent?: Json;
+}
+
+function builtBodies(): Bodies {
   // SAFETY: buildRequest and buildSearchRequest accept a structural subset of pi's
   // Context; the fixture below supplies exactly the keys they read.
   const context = {
@@ -150,30 +177,107 @@ function builtBodies(): { agent: JsonValue; search: JsonValue } {
     "gemini-4-hydrogen-medium",
   );
   const search = buildSearchRequest({ query: "current Bitcoin price in USD" }, "gemini-3.5-flash-lite", "<project>");
+  // A child turn is the same request built with the child marker set; the capture
+  // shows children differ from parents only by an appended <subagent_reminder>.
+  const subagent = withSubagentEnv(() =>
+    buildRequest(model, context, "<project>", { reasoning: "medium" }, "gemini-4-hydrogen-medium"),
+  );
   // SAFETY: the diff walks these bodies as generic JSON; their declared types carry
   // optional keys the walker tolerates.
-  return { agent: agent as unknown as JsonValue, search: search as unknown as JsonValue };
+  return {
+    agent: agent as unknown as JsonValue,
+    search: search as unknown as JsonValue,
+    subagent: subagent as unknown as JsonValue,
+  };
+}
+
+function withSubagentEnv<T>(body: () => T): T {
+  const saved = process.env.PI_SUBAGENT_CHILD;
+  process.env.PI_SUBAGENT_CHILD = "1";
+  try {
+    return body();
+  } finally {
+    if (saved === undefined) delete process.env.PI_SUBAGENT_CHILD;
+    else process.env.PI_SUBAGENT_CHILD = saved;
+  }
 }
 
 // ------------------------------------------------------------- captured bodies
 
-function runnerBodies(path: string): { agent: JsonValue; search: JsonValue } {
+/**
+ * Classify the turns in a capture. A capture holds only the turns its run produced,
+ * so each kind is optional here and only `--save` tolerates their absence.
+ *
+ * The run also posts promptless side requests — keep-alive pings, monitoring — that
+ * carry neither a system instruction nor declarations. A real turn carries both, so
+ * the agent and subagent pick from those and take the longest instruction, which is
+ * the assembled one rather than a fragment.
+ */
+function findBodies(path: string): FoundBodies {
   const bodies = readHarBodies(path);
-  const agent = bodies.find((body) => body.requestType !== "web_search");
-  const search = bodies.find((body) => body.requestType === "web_search");
-  if (!agent) fail(`${path}: no agent turn in the capture`);
-  if (!search) fail(`${path}: no web_search turn in the capture`);
-  return { agent, search };
+  const turns = bodies.filter((body) => declarationNames(body).length > 0 && instructionText(body).length > 0);
+  const byInstructionLength = (left: Json, right: Json): number =>
+    instructionText(right).length - instructionText(left).length;
+  return {
+    agent: turns
+      .filter((body) => body.requestType !== "web_search" && !isChildTurn(body))
+      .sort(byInstructionLength)[0],
+    search: bodies.find((body) => body.requestType === "web_search"),
+    subagent: turns.filter(isChildTurn).sort(byInstructionLength)[0],
+  };
+}
+
+function requestOf(body: Json): Json {
+  return isRecord(body.request) ? body.request : {};
+}
+
+function instructionText(body: Json): string {
+  const instruction = requestOf(body).systemInstruction;
+  if (!isRecord(instruction) || !Array.isArray(instruction.parts)) return "";
+  return instruction.parts
+    .map((part) => (isRecord(part) && typeof part.text === "string" ? part.text : ""))
+    .join("");
+}
+
+function declarationNames(body: Json): string[] {
+  const tools = requestOf(body).tools;
+  if (!Array.isArray(tools)) return [];
+  return tools.flatMap((tool) => {
+    if (!isRecord(tool) || !Array.isArray(tool.functionDeclarations)) return [];
+    return tool.functionDeclarations
+      .map((declaration) => (isRecord(declaration) ? declaration.name : undefined))
+      .filter((name): name is string => typeof name === "string");
+  });
+}
+
+function isChildTurn(body: Json): boolean {
+  return instructionText(body).includes("<subagent_reminder>");
 }
 
 function saveFixtures(path: string): void {
-  const bodies = runnerBodies(path);
+  const bodies = findBodies(path);
   mkdirSync(FIXTURE_DIR, { recursive: true });
   // Saved normalized: the fixture must carry the shape, not agy's prompt text or its
   // per-run ids. Normalization is idempotent, so comparing a saved fixture is safe.
-  writeFileSync(AGENT_FIXTURE, `${JSON.stringify(normalize(bodies.agent), null, 2)}\n`);
-  writeFileSync(SEARCH_FIXTURE, `${JSON.stringify(normalize(bodies.search), null, 2)}\n`);
-  console.log(`wrote ${AGENT_FIXTURE} and ${SEARCH_FIXTURE}`);
+  const targets: Array<[keyof Bodies, string]> = [
+    ["agent", AGENT_FIXTURE],
+    ["search", SEARCH_FIXTURE],
+    ["subagent", SUBAGENT_FIXTURE],
+  ];
+  const written: string[] = [];
+  const absent: string[] = [];
+  for (const [kind, fixture] of targets) {
+    const body = bodies[kind];
+    if (!body) {
+      absent.push(kind);
+      continue;
+    }
+    writeFileSync(fixture, `${JSON.stringify(normalize(body), null, 2)}\n`);
+    written.push(fixture);
+  }
+  if (written.length === 0) fail(`${path}: no agent, web_search, or subagent turn to save`);
+  console.log(`wrote ${written.join(", ")}`);
+  if (absent.length > 0) console.log(`left unchanged (not in this capture): ${absent.join(", ")}`);
 }
 
 function readFixture(path: string): JsonValue {

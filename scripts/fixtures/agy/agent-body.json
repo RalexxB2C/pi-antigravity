@@ -14,7 +14,7 @@
       "role": "user",
       "parts": [
         {
-          "text": "<system-prompt:39938>"
+          "text": "<sections:identity,artifacts,conversation_transcript,guidelines,efficient_code_reading,code_quality,final_answer_accuracy,communication_style,slash_commands,messaging,subagents,skills,user_information>"
         }
       ]
     },

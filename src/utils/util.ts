@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { getModelEnum } from "../models/models.js";
+import { isSubagentTurn } from "../stream/agy-tool-facade.js";
 
 export function antigravityEnv(name: string): string | undefined {
   return process.env[`ANTIGRAVITY_${name}`] || process.env[`NOAGY_${name}`];
@@ -211,6 +212,14 @@ export function antigravityRequestEnvelope(
   const modelEnum = getModelEnum(wireModelId);
   if (modelEnum) {
     labels.model_enum = modelEnum;
+  }
+
+  // A captured child turn carries two labels a parent never sends: `subagent_type`
+  // and the caller's own cascade id. `parent_cascade_id` is not available here — a Pi
+  // child runs as a separate process and carries no identifier of its caller — and a
+  // fabricated id would misattribute the turn, so only the type is added.
+  if (isSubagentTurn()) {
+    labels.subagent_type = "self";
   }
 
   // agy never sends last_execution_id: the captured turns at step 0, 2 and 4

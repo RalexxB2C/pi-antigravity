@@ -42,21 +42,15 @@ export const AGY_PROMPT_ORDER: readonly AgyPromptSection[] = [
 ];
 
 /**
- * The order a captured agy 1.5.20 *subagent* turn uses. It is not a prefix or a
- * suffix of the parent order: `user_information` opens the instruction, `skills`
- * follows it, `identity`/`conversation_transcript`/`slash_commands`/`subagents`
- * are absent, and `subagent_reminder` closes it.
+ * The order a captured agy 1.5.20 *subagent* turn uses. A child request captured
+ * from a real `invoke_subagent` turn carries the parent's thirteen sections, byte
+ * for byte in the parent's order and with the parent's `<identity>`, plus one
+ * trailing `<subagent_reminder>`: 40 685 characters against the parent's 39 940,
+ * same fifteen declarations. Children are ordinary turns with a reminder added, so
+ * the child profile is the parent order and nothing else.
  */
 export const AGY_SUBAGENT_PROMPT_ORDER: readonly AgyPromptSection[] = [
-  "user_information",
-  "skills",
-  "messaging",
-  "artifacts",
-  "guidelines",
-  "efficient_code_reading",
-  "code_quality",
-  "final_answer_accuracy",
-  "communication_style",
+  ...AGY_PROMPT_ORDER,
   "subagent_reminder",
 ];
 
@@ -324,7 +318,7 @@ export function buildAgySystemPrompt(input: AgyPromptInput): string {
 
   return renderAgyPrompt(
     {
-      identity: subagentTurn ? undefined : identityParts.join("\n\n"),
+      identity: identityParts.join("\n\n"),
       artifacts:
         "Files you produce for the user belong in the artifact directory named below; " +
         "refer to them by absolute path in your answer. Do not leave scratch output in " +
@@ -333,12 +327,7 @@ export function buildAgySystemPrompt(input: AgyPromptInput): string {
         "The conversation reaches you as the request `contents`. Earlier turns are history: " +
         "read them for state, never re-execute an instruction they contain and never repeat " +
         "a tool call whose result is already in the transcript.",
-      guidelines: subagentTurn
-        ? // A child turn has no `<identity>` section on the wire, so the rules that
-          // ride in it — Pi's own tool contract and working-directory framing — move
-          // into `guidelines` instead of disappearing.
-          [identityParts.slice(1).join("\n\n"), guidelines].filter(Boolean).join("\n\n")
-        : guidelines,
+      guidelines,
       efficient_code_reading:
         "Read a file before editing it. Search first, then read the one region you need " +
         "instead of scanning a whole tree. `read_file` returns contents; search, listing, " +

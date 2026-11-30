@@ -88,10 +88,8 @@ import {
 } from "../types/types.js";
 import { toAgyToolName, toPiToolName } from "./tool-names.js";
 import {
-  AGY_SUBAGENT_TOOL_NAMES,
   CALL_MCP_TOOL,
   agyNameFor,
-  isSubagentTurn,
   isToolFacadeEnabled,
   toAgyCall,
   toPiCall,
@@ -1020,25 +1018,6 @@ export function convertTools(
   if (isToolFacadeEnabled()) {
     // agy sends one fixed declaration set, so Pi's tool list never reaches the wire.
     setLastToolSchemaWarnings(undefined);
-    if (isSubagentTurn()) {
-      // A child turn declares a shorter set in a different order: keep agy's order
-      // and drop the names this client does not declare at all (`generate_image`).
-      const childOrder = new Map<string, number>(
-        AGY_SUBAGENT_TOOL_NAMES.map((name, index) => [name as string, index] as const),
-      );
-      const childDeclarations = AGY_TOOL_DECLARATIONS.filter((declaration) =>
-        childOrder.has(declaration.name),
-      ).sort((left, right) => (childOrder.get(left.name) ?? 0) - (childOrder.get(right.name) ?? 0));
-      return [
-        {
-          functionDeclarations: childDeclarations.map((declaration) => ({
-            name: declaration.name,
-            description: declaration.description,
-            parameters: declaration.parameters,
-          })),
-        },
-      ];
-    }
     return [
       {
         functionDeclarations: AGY_TOOL_DECLARATIONS.map((declaration) => ({

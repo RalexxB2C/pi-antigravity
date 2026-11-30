@@ -38,24 +38,11 @@ export const AGY_TOOL_NAMES = [
 export type AgyToolName = (typeof AGY_TOOL_NAMES)[number];
 
 /**
- * The names a captured agy 1.5.20 *subagent* turn declares, in wire order. It is a
- * different, shorter list than the parent's: no `write_file`, no `run_command`, no
- * workflow names, plus `generate_image`, which the parent never declares. Filtering
- * to it is what makes a child turn look like a child turn on the wire.
- */
-export const AGY_SUBAGENT_TOOL_NAMES = [
-  "send_message",
-  "read_file",
-  "search_web",
-  "schedule",
-  "generate_image",
-  "manage_task",
-] as const;
-
-/**
  * Whether this process is a Pi subagent child. Pi's `pi-subagents` extension marks
- * every child with `PI_SUBAGENT_CHILD=1`, so one environment read decides both the
- * prompt shape and the declared tool namespace.
+ * every child with `PI_SUBAGENT_CHILD=1`, and a captured `invoke_subagent` turn shows
+ * a child differs from its parent only by an appended `<subagent_reminder>`: the same
+ * thirteen prompt sections in the same order and the same fifteen declarations. This
+ * flag therefore decides the reminder alone.
  */
 export function isSubagentTurn(): boolean {
   return process.env.PI_SUBAGENT_CHILD === "1";
