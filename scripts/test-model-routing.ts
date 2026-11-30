@@ -10,6 +10,7 @@ import {
   antigravityHeaders,
   defaultProjectId,
   defaultUserAgent,
+  resolveProjectId,
   stableProjectId,
 } from "../src/client/index.js";
 import { getLastDiagnostics, resetDiagnosticsForTests, setLastError } from "../src/diagnostics/index.js";
@@ -37,6 +38,22 @@ function fail(message: string): never {
   throw new Error(message);
 }
 
+/** User text goes out wrapped the way agy wraps it; compare what the model means, not the tags. */
+function unwrapUserRequest(value: unknown): string {
+  return JSON.stringify(value)
+    .replaceAll("<USER_REQUEST>\\n", "")
+    .replaceAll("\\n</USER_REQUEST>", "");
+}
+
+/** Every text part the model reads: the system instruction plus all of `contents`. */
+function allPromptText(request: ReturnType<typeof buildRequest>): string {
+  const parts = [
+    ...(request.request.systemInstruction?.parts ?? []),
+    ...request.request.contents.flatMap((turn) => turn.parts ?? []),
+  ];
+  return parts.map((part) => ("text" in part ? part.text : "")).join("\n");
+}
+
 const assert = {
   equal(actual: unknown, expected: unknown, message?: string) {
     if (actual !== expected) fail(message ?? `expected ${String(expected)}, got ${String(actual)}`);
@@ -45,7 +62,7 @@ const assert = {
     if (actual === expected) fail(`expected values not to be equal: ${String(actual)}`);
   },
   deepEqual(actual: unknown, expected: unknown, message?: string) {
-    if (!isDeepStrictEqual(actual, expected)) {
+    if (!isDeepStrictEqual(unwrapUserRequest(actual), unwrapUserRequest(expected))) {
       fail(message ?? `expected ${inspect(expected)}, got ${inspect(actual)}`);
     }
   },
@@ -158,19 +175,19 @@ const booleanUnionTool = {
     },
   },
 } as Tool;
-const customTools = convertTools([booleanUnionTool], true);
+const customTools = convertTools([booleanUnionTool]);
 const customDeclaration = customTools?.[0]?.functionDeclarations[0];
-assert.ok(customDeclaration?.parameters, "custom backends must use legacy parameters");
+assert.ok(customDeclaration?.parameters, "agy declares tools through parameters");
 assert.deepEqual(customDeclaration?.parameters, {
-  type: "object",
+  type: "OBJECT",
   properties: { value: {} },
 });
 assert.equal(customDeclaration?.parametersJsonSchema, undefined);
 
 const geminiDeclaration = convertTools([booleanUnionTool])?.[0]?.functionDeclarations[0];
-assert.ok(geminiDeclaration?.parametersJsonSchema, "Gemini must use parametersJsonSchema");
-assert.equal(geminiDeclaration?.parameters, undefined);
-assert.deepEqual(geminiDeclaration?.parametersJsonSchema, booleanUnionTool.parameters);
+assert.ok(geminiDeclaration?.parameters, "Gemini uses the same parameters field as agy");
+assert.equal(geminiDeclaration?.parametersJsonSchema, undefined);
+assert.deepEqual(geminiDeclaration?.parameters, customDeclaration?.parameters);
 
 const openObjectTool = {
   name: "todo_like",
@@ -190,13 +207,13 @@ const openObjectTool = {
     additionalProperties: false,
   },
 } as Tool;
-const openObjectDecl = convertTools([openObjectTool], true)?.[0]?.functionDeclarations[0];
+const openObjectDecl = convertTools([openObjectTool])?.[0]?.functionDeclarations[0];
 assert.deepEqual(openObjectDecl?.parameters, {
-  type: "object",
+  type: "OBJECT",
   properties: {
-    metadata: { type: "object", description: "Arbitrary metadata" },
-    label: { type: "string" },
-    limit: { type: "number" },
+    metadata: { type: "OBJECT", description: "Arbitrary metadata" },
+    label: { type: "STRING" },
+    limit: { type: "NUMBER" },
   },
 });
 
@@ -213,12 +230,12 @@ const nullableTool = {
     additionalProperties: false,
   },
 } as Tool;
-const nullableDecl = convertTools([nullableTool], true)?.[0]?.functionDeclarations[0];
+const nullableDecl = convertTools([nullableTool])?.[0]?.functionDeclarations[0];
 assert.deepEqual(nullableDecl?.parameters, {
-  type: "object",
+  type: "OBJECT",
   properties: {
-    path: { type: "string" },
-    mode: { type: "string", enum: ["a", "b"] },
+    path: { type: "STRING" },
+    mode: { type: "STRING", enum: ["a", "b"] },
   },
   required: ["path"],
 });
@@ -238,17 +255,17 @@ const refTool = {
   },
 } as Tool;
 const dereferencedGemini = convertTools([refTool])?.[0]?.functionDeclarations[0];
-assert.deepEqual(dereferencedGemini?.parametersJsonSchema, {
-  type: "object",
+assert.deepEqual(dereferencedGemini?.parameters, {
+  type: "OBJECT",
   properties: {
-    status: { type: "string", enum: ["open", "closed"] },
+    status: { type: "STRING", enum: ["open", "closed"] },
   },
 });
-const dereferencedCustom = convertTools([refTool], true)?.[0]?.functionDeclarations[0];
+const dereferencedCustom = convertTools([refTool])?.[0]?.functionDeclarations[0];
 assert.deepEqual(dereferencedCustom?.parameters, {
-  type: "object",
+  type: "OBJECT",
   properties: {
-    status: { type: "string", enum: ["open", "closed"] },
+    status: { type: "STRING", enum: ["open", "closed"] },
   },
 });
 
@@ -271,9 +288,9 @@ const nestedPointerTool = {
     },
   },
 } as Tool;
-assert.deepEqual(convertTools([nestedPointerTool])?.[0]?.functionDeclarations[0]?.parametersJsonSchema, {
-  type: "object",
-  properties: { accent: { type: "string" } },
+assert.deepEqual(convertTools([nestedPointerTool])?.[0]?.functionDeclarations[0]?.parameters, {
+  type: "OBJECT",
+  properties: { accent: { type: "STRING" } },
 });
 
 // One malformed declaration must not prevent healthy tools from being sent.
@@ -356,18 +373,18 @@ const stitchDesignSystemTool = {
   },
 } as Tool;
 const stitchSchema = convertTools([stitchDesignSystemTool])?.[0]?.functionDeclarations[0]
-  ?.parametersJsonSchema as Record<string, unknown>;
+  ?.parameters as Record<string, unknown>;
 assert.ok(stitchSchema);
 assert.deepEqual(unresolvedRefs(stitchSchema), []);
 assert.deepEqual(
   (stitchSchema.properties as Record<string, Record<string, unknown>>).designSystem.properties,
   {
     theme: {
-      type: "object",
+      type: "OBJECT",
       properties: {
-        bodyFont: { type: "string", enum: ["INTER", "MANROPE"] },
-        headlineFont: { type: "string", enum: ["INTER", "MANROPE"] },
-        colorMode: { type: "string", enum: ["LIGHT", "DARK"] },
+        bodyFont: { type: "STRING", enum: ["INTER", "MANROPE"] },
+        headlineFont: { type: "STRING", enum: ["INTER", "MANROPE"] },
+        colorMode: { type: "STRING", enum: ["LIGHT", "DARK"] },
       },
       required: ["bodyFont", "headlineFont", "colorMode"],
       description: "Required theme configuration",
@@ -399,12 +416,12 @@ const sharedReferenceTool = {
   },
 } as Tool;
 const sharedSchema = convertTools([sharedReferenceTool])?.[0]?.functionDeclarations[0]
-  ?.parametersJsonSchema as Record<string, unknown>;
+  ?.parameters as Record<string, unknown>;
 assert.ok(sharedSchema);
 assert.deepEqual(unresolvedRefs(sharedSchema), []);
 assert.deepEqual(
   (sharedSchema.properties as Record<string, Record<string, unknown>>).accents.items,
-  { type: "string", enum: ["red", "blue"] },
+  { type: "STRING", enum: ["red", "blue"] },
 );
 
 // Draft-07 dependencies may contain schemas with references or property-name arrays.
@@ -430,16 +447,11 @@ const dependencyReferenceTool = {
   },
 } as Tool;
 const dependencySchema = convertTools([dependencyReferenceTool])?.[0]?.functionDeclarations[0]
-  ?.parametersJsonSchema as Record<string, unknown>;
+  ?.parameters as Record<string, unknown>;
 assert.ok(dependencySchema);
 assert.deepEqual(unresolvedRefs(dependencySchema), []);
-assert.deepEqual(dependencySchema.dependencies, {
-  enabled: {
-    type: "object",
-    properties: { threshold: { type: "number" } },
-  },
-  mode: ["enabled"],
-});
+// `dependencies` is a Draft-07 keyword outside the proto Schema allowlist, so agy drops it.
+assert.equal(dependencySchema.dependencies, undefined);
 
 // References embedded in JSON Schema combinators are traversed like MCP tool schemas from Zod/Ajv.
 const combinatorReferenceTool = {
@@ -462,7 +474,7 @@ const combinatorReferenceTool = {
   },
 } as Tool;
 const combinatorSchema = convertTools([combinatorReferenceTool])?.[0]?.functionDeclarations[0]
-  ?.parametersJsonSchema;
+  ?.parameters;
 assert.ok(combinatorSchema);
 assert.deepEqual(unresolvedRefs(combinatorSchema), []);
 
@@ -479,8 +491,8 @@ const fullyEscapedPointerTool = {
   },
 } as Tool;
 assert.deepEqual(
-  convertTools([fullyEscapedPointerTool])?.[0]?.functionDeclarations[0]?.parametersJsonSchema,
-  { type: "object", properties: { value: { type: "boolean" } } },
+  convertTools([fullyEscapedPointerTool])?.[0]?.functionDeclarations[0]?.parameters,
+  { type: "OBJECT", properties: { value: { type: "BOOLEAN" } } },
 );
 
 // RFC 6901 array tokens resolve schemas selected from combinator arrays.
@@ -494,8 +506,8 @@ const arrayPointerTool = {
   },
 } as Tool;
 assert.deepEqual(
-  convertTools([arrayPointerTool])?.[0]?.functionDeclarations[0]?.parametersJsonSchema,
-  { type: "object", properties: { value: { type: "integer" } } },
+  convertTools([arrayPointerTool])?.[0]?.functionDeclarations[0]?.parameters,
+  { type: "OBJECT", properties: { value: { type: "INTEGER" } } },
 );
 
 // Property names may themselves be JSON Schema keywords and must remain ordinary property names.
@@ -511,10 +523,10 @@ const keywordNamedPropertiesTool = {
   },
 } as Tool;
 assert.deepEqual(
-  convertTools([keywordNamedPropertiesTool])?.[0]?.functionDeclarations[0]?.parametersJsonSchema,
+  convertTools([keywordNamedPropertiesTool])?.[0]?.functionDeclarations[0]?.parameters,
   {
-    type: "object",
-    properties: { definitions: { type: "string" }, $ref: { type: "number" } },
+    type: "OBJECT",
+    properties: { definitions: { type: "STRING" }, $ref: { type: "NUMBER" } },
   },
 );
 
@@ -549,15 +561,15 @@ const schemasWithExternalRef = convertTools([refTool, externalRefTool])?.[0]?.fu
 assert.equal(schemasWithExternalRef?.length, 1);
 assert.equal(schemasWithExternalRef?.[0]?.name, "ref_probe");
 
-// The legacy Claude/GPT bridge receives the same fully inlined schema before its allowlist pass.
-const legacyStitchSchema = convertTools([stitchDesignSystemTool], true)?.[0]
+// Every model, Claude included, gets the same fully inlined schema through the allowlist pass.
+const legacyStitchSchema = convertTools([stitchDesignSystemTool])?.[0]
   ?.functionDeclarations[0]?.parameters as Record<string, unknown>;
 assert.ok(legacyStitchSchema);
 assert.deepEqual(unresolvedRefs(legacyStitchSchema), []);
 assert.deepEqual(
   ((legacyStitchSchema.properties as Record<string, Record<string, unknown>>).designSystem
     .properties as Record<string, Record<string, unknown>>).theme.type,
-  "object",
+  "OBJECT",
 );
 
 assert.match(
@@ -733,6 +745,38 @@ const seedC = stableProjectId("other@example.com");
 assert.equal(seedA, seedB);
 assert.notEqual(seedA, seedC);
 assert.match(seedA, /^[0-9a-f-]{36}$/);
+
+// Project precedence: ANTIGRAVITY_PROJECT_ID is the documented explicit override, then the
+// project the backend warmed, then the credential's project, then the stable account seed.
+const savedProjectIdEnv = process.env.ANTIGRAVITY_PROJECT_ID;
+try {
+  process.env.ANTIGRAVITY_PROJECT_ID = "project-my-live";
+  assert.equal(
+    resolveProjectId({
+      token: "t",
+      warmedProject: "warmed-project",
+      credentialProjectId: "aicode-consumers",
+    }),
+    "project-my-live",
+  );
+  delete process.env.ANTIGRAVITY_PROJECT_ID;
+  assert.equal(
+    resolveProjectId({
+      token: "t",
+      warmedProject: "warmed-project",
+      credentialProjectId: "aicode-consumers",
+    }),
+    "warmed-project",
+  );
+  assert.equal(
+    resolveProjectId({ token: "t", credentialProjectId: "aicode-consumers" }),
+    "aicode-consumers",
+  );
+  assert.equal(resolveProjectId({ token: "t" }), defaultProjectId("antigravity-default"));
+} finally {
+  if (savedProjectIdEnv === undefined) delete process.env.ANTIGRAVITY_PROJECT_ID;
+  else process.env.ANTIGRAVITY_PROJECT_ID = savedProjectIdEnv;
+}
 
 const model = {
   id: "claude-sonnet-4-6",
@@ -918,6 +962,8 @@ const dummyContext: Context = {
 // Case A: Omitted maxTokens -> uses model's max output token limit
 const reqA = buildRequest(model, dummyContext, "test-proj", {}, "claude-sonnet-4-6");
 assert.equal(reqA.request.generationConfig?.maxOutputTokens, 64000);
+// agy never sends temperature, so neither do we.
+assert.equal(reqA.request.generationConfig?.temperature, undefined);
 
 // Case B: Oversized maxTokens (e.g. 100000) -> clamped to model ceiling
 const reqB = buildRequest(
@@ -1389,9 +1435,13 @@ const degradedPromptReq = buildRequest(
   {},
   geminiRuntime,
 );
-const degradedSystemText = degradedPromptReq.request.systemInstruction?.parts
-  .map((part) => part.text)
-  .join("\n") ?? "";
+// The no-preamble guard is appended after the prompt, so the assembled parts exceed the
+// 126-char consumer cap and fold into `contents` while keeping all instruction text intact.
+const degradedSystemText = (
+  degradedPromptReq.request.systemInstruction?.parts ?? degradedPromptReq.request.contents[0]?.parts ?? []
+)
+  .map((part) => ("text" in part ? part.text : ""))
+  .join("\n");
 assert.match(degradedSystemText, /never simulate tool calls/i);
 const lastDegradedTurn = degradedPromptReq.request.contents.at(-1);
 assert.equal(lastDegradedTurn?.role, "user");
@@ -1836,14 +1886,11 @@ const skillAndUserRequest = buildRequest(
   {},
   "gemini-3.7-flash-low",
 );
-assert.deepEqual(skillAndUserRequest.request.contents[0]?.parts, [
-  { text: " Commit the staged changes." },
-]);
+const skillAndUserTexts = allPromptText(skillAndUserRequest);
+assert.ok(skillAndUserTexts.includes(" Commit the staged changes."), "user text is preserved");
 assert.ok(
-  skillAndUserRequest.request.systemInstruction?.parts.some(
-    (part) => part.text === '<skill name="smart-commit-grouping">Group commits by intent.</skill>',
-  ),
-  "Skill stays in the native system instruction",
+  skillAndUserTexts.includes('<skill name="smart-commit-grouping">Group commits by intent.</skill>'),
+  "Skill survives the fold",
 );
 
 // Tool-result-only turns also need no synthetic user text.
@@ -1897,11 +1944,14 @@ assert.equal(opusCost?.input, 5);
 assert.equal(opusCost?.output, 25);
 assert.equal(opusCost?.cacheRead, 0.5);
 
-// Wire fingerprint: User-Agent format (pure agy CLI), version tracks the installed release.
+// Wire fingerprint: the official CLI shape, reporting this host instead of canned linux.
+const userAgent = defaultUserAgent();
 assert.match(
-  defaultUserAgent(),
-  /^antigravity\/cli\/\d+\.\d+\.\d+ \(aidev_client; os_type=linux; arch=amd64; cl=\d+; auth_method=consumer\)$/,
+  userAgent,
+  /^antigravity\/cli\/\d+\.\d+\.\d+ \(aidev_client; os_type=[a-z0-9]+; arch=[a-z0-9]+; cl=\d+; auth_method=consumer\)$/,
 );
+if (process.platform !== "linux") assert.ok(!/os_type=linux/.test(userAgent));
+if (process.platform === "win32") assert.match(userAgent, /os_type=windows/);
 
 // Wire fingerprint: Headers hygiene & environment isolation
 const savedUserAgent = process.env.ANTIGRAVITY_USER_AGENT;
@@ -1938,6 +1988,9 @@ assert.equal(envDefault.labels.used_claude_conservative, "false");
 assert.equal(envDefault.labels.used_non_gemini_model, "false");
 assert.equal(envDefault.labels.last_execution_id, undefined);
 assert.equal(envDefault.labels.model_enum, "MODEL_PLACEHOLDER_M298");
+// agy marks its own traffic: one cascade id, and a CLI trajectory source.
+assert.equal(envDefault.labels.cascade_id, envDefault.labels.root_cascade_id);
+assert.equal(envDefault.labels.trajectory_source, "CORTEX_TRAJECTORY_SOURCE_CLI");
 assert.match(envDefault.requestId, /^agent\/[0-9a-f-]+\/\d+\/[0-9a-f-]+\/1$/);
 
 const envClaude = antigravityRequestEnvelope("claude-sonnet-4-6", true);

@@ -111,11 +111,26 @@ try {
   }) as typeof fetch;
   const folded = await streamAntigravity(model, { systemPrompt: prompt, messages: [] }, options).result();
   assert.equal(folded.stopReason, "stop", folded.errorMessage);
-  assert.equal(requests.length, 3, "try both endpoints before one folded replay");
-  assert.ok(requests.slice(0, 2).every(({ request }) => request.systemInstruction));
-  assert.equal(requests[2]?.model, requests[0]?.model);
-  assert.ok(!requests[2]?.request.systemInstruction);
-  assert.deepEqual(requests[2]?.request.contents, [{ role: "user", parts: [{ text: prompt }] }]);
+  // An oversized prompt folds before the first request, so the ladder never runs.
+  assert.equal(requests.length, 1, "an oversized prompt folds up front");
+  assert.equal(requests[0]?.request.systemInstruction, undefined);
+  assert.deepEqual(requests[0]?.request.contents, [{ role: "user", parts: [{ text: prompt }] }]);
+
+  // A prompt inside the consumer cap starts native; the 429 replay then folds it.
+  requests.length = 0;
+  const shortPrompt = "Follow these project instructions.";
+  const replayed = await streamAntigravity(
+    model,
+    { systemPrompt: shortPrompt, messages: [] },
+    options,
+  ).result();
+  assert.equal(replayed.stopReason, "stop", replayed.errorMessage);
+  assert.ok(requests[0]?.request.systemInstruction, "a short prompt starts native");
+  assert.equal(
+    requests.at(-1)?.request.systemInstruction,
+    undefined,
+    "a capacity 429 folds the prompt and replays once",
+  );
 
   process.env.ANTIGRAVITY_INLINE_SYSTEM = "off";
   // True outer retry + sibling tiers retried on pass 2:

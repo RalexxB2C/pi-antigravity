@@ -5,7 +5,9 @@ import {
   inlineSystemInstruction,
   inlineSystemPreference,
   isInlineSystemEnabled,
+  shouldInlineSystem,
 } from "../src/stream/stream.ts";
+import type { GeminiContent } from "../src/types/types.ts";
 
 /**
  * `ANTIGRAVITY_INLINE_SYSTEM` folds the system prompt into the first user turn and omits
@@ -25,7 +27,7 @@ const model = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   contextWindow: 1_000_000,
   maxTokens: 65_536,
-} as unknown as Model<Api>;
+} as unknown as Model<Api>; // SAFETY: test double; the code under test reads only the fields set here.
 
 const SYSTEM_TEXT = "You are a coding assistant. Be concise.";
 
@@ -35,7 +37,7 @@ function contextWithUserTurn(): Context {
       { role: "system", content: SYSTEM_TEXT, timestamp: Date.now() },
       { role: "user", content: "hello", timestamp: Date.now() },
     ],
-  } as unknown as Context;
+  } as unknown as Context; // SAFETY: test double; the code under test reads only the fields set here.
 }
 
 /**
@@ -84,7 +86,7 @@ try {
   for (const auto of ["", "  ", "no", "2", "auto"]) {
     process.env.ANTIGRAVITY_INLINE_SYSTEM = auto;
     assert.equal(isInlineSystemEnabled(), false, `"${auto}" does not force inline`);
-    assert.equal(inlineSystemPreference(), "auto", `"${auto}" leaves replay enabled`);
+    assert.equal(inlineSystemPreference(), "auto", `"${auto}" leaves the decision to the cap`);
   }
 
   // Legacy prefix: NOAGY_INLINE_SYSTEM behaves like the ANTIGRAVITY_ form.
@@ -107,6 +109,7 @@ try {
   // --- default path is untouched for short prompts ----------------------------
 
   clearInlineSystemEnv();
+  assert.ok(SYSTEM_TEXT.length <= 126, "fixture stays under the cap");
   const defaultReq = buildRequest(model, contextWithUserTurn(), "test-project", {}, "gemini-3.8-flash");
   assert.ok(defaultReq.request.systemInstruction, "short prompt keeps systemInstruction");
   assert.deepEqual(
@@ -122,14 +125,72 @@ try {
     "default does not duplicate the prompt into contents",
   );
 
-  // Long instructions stay native on the first request.
-  const longSystem = "You are a coding assistant. ".repeat(80);
-  const longContext = { ...contextWithUserTurn(), systemPrompt: undefined, messages: [
-    { role: "system", content: longSystem, timestamp: Date.now() },
-    ...contextWithUserTurn().messages.filter((message) => message.role === "user"),
-  ] } as Context;
-  const nativeLong = buildRequest(model, longContext, "test-project", {}, "gemini-3.8-flash");
-  assert.equal(nativeLong.request.systemInstruction?.parts[0]?.text, longSystem);
+  // --- cap measurement (single part & combined multi-part total) --------------
+
+  const longSystem = "You are a coding assistant. ".repeat(80); // ~2240 chars
+  const longContext = {
+    messages: [
+      { role: "system", content: longSystem, timestamp: Date.now() },
+      { role: "user", content: "hi", timestamp: Date.now() },
+    ],
+  } as unknown as Context; // SAFETY: test double; the code under test reads only the fields set here.
+  clearInlineSystemEnv();
+  assert.equal(isInlineSystemEnabled(), false, "auto-fold does not need the env var");
+  assert.equal(shouldInlineSystem([{ text: longSystem }]), true, "long prompt auto-folds");
+  assert.equal(shouldInlineSystem([{ text: "x".repeat(126) }]), false, "126 chars stays native");
+  assert.equal(shouldInlineSystem([{ text: "x".repeat(127) }]), true, "127 chars folds");
+  assert.equal(
+    shouldInlineSystem([{ text: "x".repeat(80) }, { text: "y".repeat(80) }]),
+    true,
+    "multiple shorter parts summing above 126 chars also fold",
+  );
+  const longInline = buildRequest(model, longContext, "test-project", {}, "gemini-3.8-flash");
+  assert.equal(
+    "systemInstruction" in longInline.request,
+    false,
+    "long prompt: systemInstruction omitted without opt-in",
+  );
+  const longFirstPart = longInline.request.contents[0]?.parts[0];
+  assert.ok(longFirstPart && "text" in longFirstPart, "long prompt occupies a text part");
+  assert.equal(
+    "text" in longFirstPart ? longFirstPart.text.length : 0,
+    longSystem.length,
+    "long prompt survives intact in contents",
+  );
+
+  // Explicit native override wins over the length check, for every disable spelling.
+  for (const off of ["0", "false", "off"]) {
+    process.env.ANTIGRAVITY_INLINE_SYSTEM = off;
+    assert.equal(
+      shouldInlineSystem([{ text: longSystem }]),
+      false,
+      `"${off}" keeps native placement for an oversized prompt`,
+    );
+    const nativeLong = buildRequest(model, longContext, "test-project", {}, "gemini-3.8-flash");
+    assert.ok(
+      nativeLong.request.systemInstruction,
+      `"${off}" keeps the systemInstruction field`,
+    );
+    assert.equal(
+      nativeLong.request.systemInstruction?.parts[0]?.text,
+      longSystem,
+      `"${off}" keeps the prompt in systemInstruction`,
+    );
+  }
+  clearInlineSystemEnv();
+
+  // Every part is measured: a long skill block appended after a short prompt must also fold.
+  const longSkill = `<skill name="big">${"detail ".repeat(50)}</skill>`;
+  assert.equal(
+    shouldInlineSystem([{ text: SYSTEM_TEXT }, { text: longSkill }]),
+    true,
+    "oversized trailing skill block triggers folding",
+  );
+  assert.equal(
+    shouldInlineSystem([{ text: SYSTEM_TEXT }, { text: "short skill" }]),
+    false,
+    "short trailing parts within total cap do not force folding",
+  );
 
   // --- forced inline path -----------------------------------------------------
 
@@ -144,7 +205,11 @@ try {
   assert.equal(firstTurn?.role, "user", "first turn stays a user turn");
   assert.equal(firstTurn?.parts.length, 2, "prompt is prepended, existing part kept");
   assert.deepEqual(firstTurn?.parts[0], { text: SYSTEM_TEXT }, "prompt text preserved verbatim");
-  assert.deepEqual(firstTurn?.parts[1], { text: "hello" }, "user text follows the prompt");
+  assert.deepEqual(
+    firstTurn?.parts[1],
+    { text: "<USER_REQUEST>\nhello\n</USER_REQUEST>" },
+    "user text follows the prompt, wrapped the way agy wraps it",
+  );
 
   // Inline path must still carry tools, so tool calls keep working.
   const toolsContext = {
@@ -167,14 +232,14 @@ try {
       },
       { role: "user", content: "hi", timestamp: Date.now() },
     ],
-  } as unknown as Context;
+  } as unknown as Context; // SAFETY: test double; the code under test reads only the fields set here.
   const toolReq = buildRequest(model, toolsContext, "test-project", {}, "gemini-3.8-flash");
   assert.equal("systemInstruction" in toolReq.request, false, "inline path with tools omits it");
   assert.ok(toolReq.request.tools, "inline path with tools still declares them");
 
   // --- inlineSystemInstruction() edge cases -----------------------------------
 
-  let turns = [{ role: "user", parts: [{ text: "hi" }] }];
+  let turns: GeminiContent[] = [{ role: "user", parts: [{ text: "hi" }] }];
   inlineSystemInstruction(turns, [{ text: "SYS" }]);
   assert.deepEqual(turns, [{ role: "user", parts: [{ text: "SYS" }, { text: "hi" }] }]);
 
@@ -198,10 +263,11 @@ try {
   );
 
   // End-to-end: buildRequest only drops the placeholder it injected itself.
+  clearInlineSystemEnv();
   const longSystemOnly = "You are a coding assistant. ".repeat(80);
   const systemOnlyLong = buildRequest(
     model,
-    { messages: [{ role: "system", content: longSystemOnly, timestamp: Date.now() }] } as unknown as Context,
+    { messages: [{ role: "system", content: longSystemOnly, timestamp: Date.now() }] } as unknown as Context, // SAFETY: test double; the code under test reads only the fields set here. // SAFETY: test double; the code under test reads only the fields set here.
     "test-project",
     {},
     "gemini-3.8-flash",
@@ -224,7 +290,7 @@ try {
         { role: "system", content: longSystemOnly, timestamp: Date.now() },
         { role: "user", content: PLACEHOLDER, timestamp: Date.now() },
       ],
-    } as unknown as Context,
+    } as unknown as Context, // SAFETY: test double; the code under test reads only the fields set here.
     "test-project",
     {},
     "gemini-3.8-flash",
