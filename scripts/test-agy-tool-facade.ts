@@ -14,6 +14,7 @@ import {
 } from "../src/stream/agy-tool-facade.js";
 import { AGY_TOOL_DECLARATIONS } from "../src/stream/agy-tool-declarations.js";
 import { convertTools } from "../src/stream/stream.js";
+import { antigravityRequestEnvelope, orderRequestKeys } from "../src/utils/util.js";
 
 const savedFacade = process.env.ANTIGRAVITY_TOOL_FACADE;
 delete process.env.ANTIGRAVITY_TOOL_FACADE;
@@ -41,6 +42,7 @@ testArgumentsTranslateToPi();
 testArgumentsTranslateToAgy();
 testEveryPiToolStaysReachable();
 testRoundTripThroughTheGenericCarrier();
+testRequestFieldOrderMatchesTheCli();
 testFacadeCanBeTurnedOff();
 restoreEnv();
 
@@ -143,6 +145,32 @@ function testRoundTripThroughTheGenericCarrier(): void {
   // some other tool with the model's arguments.
   assert.equal(toPiCall("swarm", {}), undefined);
   assert.equal(toPiCall("update_steps", { steps: [] }), undefined);
+}
+
+function testRequestFieldOrderMatchesTheCli(): void {
+  // Captured from the CLI's own request: a Go client emits one stable field order,
+  // so any other order is a client fingerprint.
+  const request = orderRequestKeys({
+    sessionId: "1",
+    generationConfig: {},
+    labels: { b: "2", a: "1" },
+    tools: [],
+    systemInstruction: { parts: [] },
+    contents: [],
+  });
+  assert.deepEqual(Object.keys(request), [
+    "contents",
+    "systemInstruction",
+    "tools",
+    "labels",
+    "generationConfig",
+    "sessionId",
+  ]);
+
+  // The CLI's labels are a Go map, so they reach the wire sorted.
+  const envelope = antigravityRequestEnvelope("gemini-3.8-flash", { conversationId: "c" });
+  assert.deepEqual(Object.keys(envelope.labels), Object.keys(envelope.labels).sort());
+  assert.deepEqual(Object.keys(envelope), ["requestId", "sessionId", "labels"]);
 }
 
 function testFacadeCanBeTurnedOff(): void {
