@@ -35,7 +35,7 @@ assert.equal(provider.images[ANTIGRAVITY_IMAGE_API].generateImages, generateAnti
 assert.equal(provider.models.filter((m: any) => m.type === "image").length, 1);
 assert.deepEqual(schemas.generate_image, ["aspectRatio", "model", "path", "prompt", "referenceImages"]);
 assert.deepEqual(imageTool.parameters.required, ["prompt"]);
-assert.deepEqual(schemas.google_search, ["instruction", "query", "thinking", "urls"]);
+assert.deepEqual(schemas.google_search, ["instruction", "query", "urls"]);
 
 const originalFetch = globalThis.fetch;
 const saved = new Map(["ANTIGRAVITY_BASE_URL", "ANTIGRAVITY_NO_KEEPALIVE"].map(k => [k, process.env[k]]));
