@@ -996,17 +996,40 @@ const reqD = buildRequest(
 );
 assert.equal(reqD.request.generationConfig?.maxOutputTokens, 65535);
 
-// Case E: Gemini models send thinkingBudget (high: -1, medium: 4000, low: 1000, off: 0)
+// Case E: budget models send thinkingBudget (high: -1, medium: 4000, low: 1000, off: 0);
+// effort models send thinkingLevel (LOW/MEDIUM/HIGH, or 100 for xhigh) and no budget.
 const flash38Model = { ...model, id: "gemini-3.8-flash", maxTokens: 65536 };
-for (const [reasoning, thinkingBudget, runtime] of [
-  ["low", 1000, "gemini-3.8-flash-low"],
-  ["medium", 4000, "gemini-3.8-flash-medium"],
-  ["high", -1, "gemini-3.8-flash-high"],
+for (const [reasoning, thinkingLevel, runtime] of [
+  ["low", "LOW", "gemini-3.8-flash-low"],
+  ["medium", "MEDIUM", "gemini-3.8-flash-medium"],
+  ["high", "HIGH", "gemini-3.8-flash-high"],
 ] as const) {
   const request = buildRequest(flash38Model, dummyContext, "test-proj", { reasoning }, runtime);
-  assert.equal(request.request.generationConfig?.thinkingConfig?.thinkingBudget, thinkingBudget);
+  assert.equal(request.request.generationConfig?.thinkingConfig?.thinkingLevel, thinkingLevel);
+  assert.equal(request.request.generationConfig?.thinkingConfig?.thinkingBudget, undefined);
   assert.equal(request.request.generationConfig?.thinkingConfig?.includeThoughts, true);
 }
+
+const hydrogenXhigh = buildRequest(
+  { ...model, id: "gemini-4-hydrogen", maxTokens: 262144 },
+  dummyContext,
+  "test-proj",
+  { reasoning: "xhigh" },
+  "gemini-4-hydrogen-xhigh",
+);
+assert.equal(hydrogenXhigh.request.generationConfig?.thinkingConfig?.thinkingLevel, 100);
+assert.equal(hydrogenXhigh.request.generationConfig?.thinkingConfig?.includeThoughts, true);
+
+const hydrogenOff = buildRequest(
+  { ...model, id: "gemini-4-hydrogen", maxTokens: 262144 },
+  dummyContext,
+  "test-proj",
+  { reasoning: "off" },
+  "gemini-4-hydrogen-low",
+);
+assert.equal(hydrogenOff.request.generationConfig?.thinkingConfig?.thinkingLevel, undefined);
+assert.equal(hydrogenOff.request.generationConfig?.thinkingConfig?.thinkingBudget, undefined);
+assert.equal(hydrogenOff.request.generationConfig?.thinkingConfig?.includeThoughts, false);
 
 const flash37Model = { ...model, id: "gemini-3.7-flash", maxTokens: 65536 };
 const flash37 = buildRequest(flash37Model, dummyContext, "test-proj", { reasoning: "high" }, "gemini-3.7-flash-high");
@@ -1051,7 +1074,8 @@ const claudeReq = buildRequest(
   { reasoning: "high" },
   "claude-sonnet-4-6",
 );
-assert.equal(claudeReq.request.generationConfig?.thinkingConfig?.thinkingBudget, 1024);
+assert.equal(claudeReq.request.generationConfig?.thinkingConfig?.thinkingLevel, "HIGH");
+assert.equal(claudeReq.request.generationConfig?.thinkingConfig?.thinkingBudget, undefined);
 assert.equal(claudeReq.request.generationConfig?.thinkingConfig?.includeThoughts, true);
 
 const crossProviderOverride = buildRequest(
@@ -1062,8 +1086,8 @@ const crossProviderOverride = buildRequest(
   "claude-sonnet-4-6",
 );
 assert.equal(
-  crossProviderOverride.request.generationConfig?.thinkingConfig?.thinkingBudget,
-  1024,
+  crossProviderOverride.request.generationConfig?.thinkingConfig?.thinkingLevel,
+  "HIGH",
   "thinking configuration follows the effective runtime override",
 );
 

@@ -99,9 +99,17 @@ export type GeminiToolConfig = {
   };
 };
 
+/**
+ * Thinking controls as agy sends them. The two forms are exclusive: the effort
+ * models (Gemini 4 family, Gemini 3.8 Flash, Claude 5.5) carry a
+ * `thinkingLevel` (`"LOW" | "MEDIUM" | "HIGH"`, or the number `100` for
+ * `xhigh`), everything else carries a `thinkingBudget`. Captured from agy
+ * 1.5.20. With `includeThoughts: false` agy sends no level at all.
+ */
 export type ThinkingWire = {
   includeThoughts: boolean;
-  thinkingBudget: number;
+  thinkingBudget?: number;
+  thinkingLevel?: string | number;
 };
 
 export type GeminiGenerationConfig = {

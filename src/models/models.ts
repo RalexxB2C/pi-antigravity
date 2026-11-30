@@ -645,10 +645,39 @@ export function clearModelEnumCache(): void {
   modelEnumCache.clear();
 }
 
+/**
+ * Models that take a thinking level instead of a budget. agy only offers these
+ * models the `low`/`medium`/`high` levels (plus `xhigh` for the Gemini 4
+ * family), so the wire never carries a level outside this set for them.
+ */
+const THINKING_LEVEL_MODELS = /^(claude-|gemini-4|gemini-3\.8-flash)/;
+
+/**
+ * agy's effort to wire level mapping. `xhigh` is the only level agy sends as a
+ * number (`100`); every other level is an uppercase label. `minimal` and `max`
+ * are pi-only levels, mapped to the nearest level agy can express. Budget models
+ * keep their own numeric budgets below.
+ */
+const THINKING_LEVEL_BY_EFFORT: Record<string, string | number> = {
+  minimal: "LOW",
+  low: "LOW",
+  medium: "MEDIUM",
+  high: "HIGH",
+  xhigh: 100,
+  max: 100,
+};
+
 export function getThinkingConfig(
   modelId: string,
   effort: string | undefined,
 ): ThinkingWire | undefined {
+  if (THINKING_LEVEL_MODELS.test(modelId)) {
+    if (!effort || effort === "off") return { includeThoughts: false };
+    const thinkingLevel = THINKING_LEVEL_BY_EFFORT[effort];
+    return thinkingLevel === undefined
+      ? { includeThoughts: false }
+      : { includeThoughts: true, thinkingLevel };
+  }
   if (modelId.startsWith("claude-")) {
     if (!effort || effort === "off") return { includeThoughts: false, thinkingBudget: 0 };
     return { includeThoughts: true, thinkingBudget: 1024 };
@@ -669,13 +698,6 @@ export function getThinkingConfig(
       includeThoughts: true,
       thinkingBudget: effort === "high" || effort === "xhigh" ? 10_001 : 1_001,
     };
-  }
-  // Gemini 4 Argon rejects thinkingBudget 0 and any budget under 1000 (#93).
-  if (modelId.includes("argon") || modelId.startsWith("gemini-4")) {
-    if (!effort || effort === "off") return undefined;
-    const thinkingBudget =
-      effort === "high" || effort === "xhigh" ? -1 : effort === "medium" ? 4_000 : 1_000;
-    return { includeThoughts: true, thinkingBudget };
   }
   if (modelId.startsWith("gemini-")) {
     if (!effort || effort === "off") return { includeThoughts: false, thinkingBudget: 0 };
