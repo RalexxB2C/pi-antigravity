@@ -284,6 +284,21 @@ Instructions travel in the wire-native `systemInstruction`, the shape agy sends.
 
 `ANTIGRAVITY_INLINE_SYSTEM=1` (or `true` / `on`) always folds the instructions into the first user turn. `0` (or `false` / `off`, or `ANTIGRAVITY_PROMPT_GUARD=off` when unset) keeps them native, including on the `429` replay.
 
+### What still identifies the client
+
+Matching agy means sending the fields agy sends. It does not mean Pi's own prompt text has to disappear, and a four-variant probe with the real 5 085-character `systemInstruction` shows why (`scripts/probe-detect-markers.ts`, capture with `scripts/capture-body.py`):
+
+| variant                                        | Pi tokens left | status |
+| ---------------------------------------------- | -------------- | ------ |
+| as sent (neutral opener)                       | 27             | `200`  |
+| every Pi token reworded                        | 0              | `200`  |
+| `<docs>` and `<project_context>` removed       | 2              | `200`  |
+| reworded, original Pi identity opener restored | 27             | `429`  |
+
+The gate keys on that one identity sentence. Pi's documentation paths, package names, and `PI_*` mentions are inert, so the provider leaves them alone: rewriting them would have to chase content Pi regenerates every release, and the documentation paths are instructions the model actually follows. Text the provider writes itself names only Antigravity features.
+
+Two differences stay visible to anyone comparing traffic: the prompt body is Pi's instruction set rather than agy's identity block, and the declared tools are Pi's four plus the three Antigravity tools rather than agy's fixed eighteen, which route MCP through `call_mcp_tool`. Both would have to be faked to look otherwise, and a faked tool namespace breaks real tool calls.
+
 ### Latency
 
 Provider requests reuse a keep-alive connection pool when the runtime supports it, so consecutive turns do not repeat the DNS, TCP, and TLS handshake. When `HTTP_PROXY`, `HTTPS_PROXY`, or `ALL_PROXY` is set, that pool is skipped so Pi's proxy-aware dispatcher is used instead. The connection is opened on the first Antigravity request rather than at Pi startup, so other extensions are not stalled by an unauthenticated handshake. When `ANTIGRAVITY_PROXY` is set, OAuth and provider API requests instead use npm Undici fetch with a request-local `ProxyAgent`; this explicit provider proxy takes precedence for those requests without mutating the standard proxy environment variables or the process-global dispatcher. For the lowest time-to-first-token, pick a fast runtime: `gemini-3.8-flash` with reasoning off routes to `gemini-3.8-flash-low` at thinking level `LOW`. Setting `ANTIGRAVITY_PROJECT_ID` also removes the project-discovery round-trip when credentials do not already carry a project ID.

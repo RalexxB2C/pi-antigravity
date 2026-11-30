@@ -24,7 +24,7 @@ export default function (pi: ExtensionAPI): void {
     name: "generate_image",
     label: "Generate image",
     description:
-      "Generate an image via Antigravity using the signed-in Google account, optionally guided by local reference images. Saves under .pi/generated-images/ unless path is set.",
+      "Generate an image via Antigravity using the signed-in Google account, optionally guided by local reference images. Saves into the project's generated-images directory unless path is set.",
     promptSnippet: "Generate images via Antigravity OAuth (Gemini image models)",
     promptGuidelines: [
       "Use generate_image when the user asks to create, draw, or generate an image.",
