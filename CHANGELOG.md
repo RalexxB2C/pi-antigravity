@@ -4,6 +4,19 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- **Wire parity with agy 1.5.19 (partial):** The reported CLI version and build CL move to the released 1.5.19 values, `labels` now carry `cascade_id`, `root_cascade_id`, and `trajectory_source: CORTEX_TRAJECTORY_SOURCE_CLI`, and `generationConfig` omits `temperature`, which agy never sends.
+- **Client identity:** The default `User-Agent` reports this host's real `os_type` and `arch` instead of a canned `linux`/`amd64` pair. `ANTIGRAVITY_USER_AGENT` still overrides the whole header.
+- **undici 8.13.1:** The pinned proxy runtime moves from 8.12.4 for the proxy-agent SOCKS5 credential decoding, the aborted-request pool cleanup, and the pipeline abort when a response body is dropped early.
+
+### Fixed
+
+- **Abandoned stream on failure:** A stream that fails mid-body now cancels its reader instead of walking away from it, so the upstream socket stops generating. The buffer that collects non-SSE lines is bounded too, so a proxy preamble or an HTML error page can no longer grow it for the life of the stream.
+- **Suspension message:** A Terms of Service `403` now includes the appeal form from `metadata.appeal_url`, and only when Google points it at the `forms.gle` host over https.
+- **Token and usage requests can no longer hang:** OAuth token exchange, refresh, the userinfo lookup, and `/antigravity.usage` carry a 30 s deadline, so a stalled socket fails with a timeout instead of blocking a session.
+- **Model probe failures are no longer cached:** A failed runtime-model probe is not stored in the 30-minute cache, so a recovered session finds its model again without a restart.
+
 ## [0.16.0] - 2026-11-27
 
 ### Added
