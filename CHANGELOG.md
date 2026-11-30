@@ -4,9 +4,15 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **System prompt folding above the consumer cap:** Instructions now fold into the first user turn as soon as the assembled parts exceed 126 characters, the size the consumer endpoint accepts in `systemInstruction`, instead of waiting for a `429` replay. This reverses the 0.15.0 decision to keep the first request native. Short prompts stay native and `ANTIGRAVITY_INLINE_SYSTEM=off` still disables folding entirely.
+
 ### Changed
 
 - **Wire parity with agy 1.5.19 (partial):** The reported CLI version and build CL move to the released 1.5.19 values, `labels` now carry `cascade_id`, `root_cascade_id`, and `trajectory_source: CORTEX_TRAJECTORY_SOURCE_CLI`, and `generationConfig` omits `temperature`, which agy never sends.
+- **Tool declarations and calls use the CLI's names:** Tools are declared in the protobuf `parameters` field for every model, with upper-case proto type names, instead of `parametersJsonSchema` for Gemini and the legacy field for Claude and GPT-OSS. `read`, `write`, `edit`, and `bash` travel as `read_file`, `write_file`, `edit_file`, and `run_command`, and a returned call is mapped back to the Pi tool that runs it.
+- **User turns are wrapped in `<USER_REQUEST>`:** Requests carry the human's text inside the tags the identity block promises, matching what agy sends.
 - **Client identity:** The default `User-Agent` reports this host's real `os_type` and `arch` instead of a canned `linux`/`amd64` pair. `ANTIGRAVITY_USER_AGENT` still overrides the whole header.
 - **undici 8.13.1:** The pinned proxy runtime moves from 8.12.4 for the proxy-agent SOCKS5 credential decoding, the aborted-request pool cleanup, and the pipeline abort when a response body is dropped early.
 
