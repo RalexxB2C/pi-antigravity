@@ -105,7 +105,7 @@ try {
       return undefined;
     },
     signal: callbackAbort.signal,
-  } as OAuthLoginCallbacks);
+  } as unknown as OAuthLoginCallbacks);
   assert.equal(credentials.access, "new-access");
   assert.equal(credentials.email, "oauth-test@example.com");
   assert.equal(credentials.projectId, "test-project");

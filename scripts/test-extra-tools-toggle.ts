@@ -6,7 +6,7 @@ import register from "../src/index.js";
 
 const TOGGLES = ["NO_EXTRA_TOOLS", "NO_SEARCH_TOOL", "NO_IMAGE_TOOL", "DEFER_TOOLS"];
 
-function withEnv<T>(env: Record<string, string>, run: () => T): T {
+function withEnv<T>(env: Record<string, string | undefined>, run: () => T): T {
   const saved = new Map<string, string | undefined>();
   for (const name of TOGGLES) {
     for (const key of [`ANTIGRAVITY_${name}`, `NOAGY_${name}`]) {
@@ -14,7 +14,9 @@ function withEnv<T>(env: Record<string, string>, run: () => T): T {
       delete process.env[key];
     }
   }
-  Object.assign(process.env, env);
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined) process.env[key] = value;
+  }
   try {
     return run();
   } finally {
@@ -52,7 +54,7 @@ type ToolDefinition = {
   exposure?: string;
 };
 
-function featureDefinitions(env: Record<string, string>): ToolDefinition[] {
+function featureDefinitions(env: Record<string, string | undefined>): ToolDefinition[] {
   const definitions: ToolDefinition[] = [];
   const pi = new Proxy(
     {},

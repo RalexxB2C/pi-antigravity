@@ -93,7 +93,7 @@ try {
   };
   ProxyAgent.prototype.close = function (...args: unknown[]) {
     closedProxyAgents.push(this);
-    return (originalProxyClose as (...a: unknown[]) => Promise<void>).apply(this, args);
+    return Reflect.apply(originalProxyClose, this, args) as Promise<void>;
   };
   setGlobalDispatcher(mock);
   globalThis.fetch = (async () => {
