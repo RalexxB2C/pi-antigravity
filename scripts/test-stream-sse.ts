@@ -43,6 +43,8 @@ function makeOutput(): AssistantMessage {
   return {
     role: "assistant",
     content: [],
+    // SAFETY: `api` is a branded literal union that no test string satisfies. Every
+    // assertion in this file reads content, stopReason and usage; `api` is never dispatched on.
     api: "antigravity" as unknown as AssistantMessage["api"],
     provider: "antigravity",
     model: "gemini-3.7-flash",
@@ -179,6 +181,28 @@ async function main() {
     response: { candidates: [{ content: { parts: [{ text: "cut off" }] } }] },
   });
   await rejects(run([unfinished]), /terminated before completion/);
+
+  // An error must cancel the reader, not abandon it: an abandoned reader keeps the
+  // upstream socket generating and leaves the stall watchdog armed.
+  let upstreamCancelled = false;
+  const encoder = new TextEncoder();
+  const stuck = new Response(
+    new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(encoder.encode(sse({ error: { code: 429, message: "quota" } })));
+        // Stay open after the error chunk so only an explicit cancel ends the body.
+        return new Promise<void>(() => {});
+      },
+      cancel() {
+        upstreamCancelled = true;
+      },
+    }),
+  );
+  await rejects(
+    streamResponse(stuck, createAssistantMessageEventStream(), makeOutput()),
+    /quota|429/i,
+  );
+  assert(upstreamCancelled, "a failed stream must cancel its reader");
 
   console.log(`stream SSE: ${sizes.length} chunk-boundary cases passed`);
 }
