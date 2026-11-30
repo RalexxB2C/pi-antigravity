@@ -359,8 +359,9 @@ function normalizeLabels(value: JsonValue): JsonValue {
       out[key] = normalize(item);
       continue;
     }
-    if (key === "cascade_id" || key === "root_cascade_id") out[key] = "<uuid>";
-    else if (key === "trajectory_id") out[key] = "<uuid>";
+    if (key === "cascade_id" || key === "root_cascade_id" || key === "parent_cascade_id") {
+      out[key] = "<uuid>";
+    } else if (key === "trajectory_id") out[key] = "<uuid>";
     else if (key === "request_id") out[key] = normalizeRequestId(item);
     else out[key] = item;
   }
@@ -380,6 +381,11 @@ function normalizeSystemInstruction(value: JsonValue): JsonValue {
     const text = isRecord(part) ? part.text : undefined;
     if (typeof text !== "string") return { text: "<part>" };
     const sections = [...text.matchAll(/^<([a-z_]+)>$/gm)].map((match) => match[1]!);
+    // agy opens the child reminder inline, so the tag scan alone loses the one marker
+    // that separates a subagent turn from a parent turn.
+    if (!sections.includes("subagent_reminder") && text.includes("<subagent_reminder>")) {
+      sections.push("subagent_reminder");
+    }
     return { text: sections.length > 0 ? `<sections:${sections.join(",")}>` : `<system-prompt:${text.length}>` };
   });
   return { ...value, parts: normalized };

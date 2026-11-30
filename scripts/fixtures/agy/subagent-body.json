@@ -600,7 +600,7 @@
       "cascade_id": "<uuid>",
       "last_step_index": "0",
       "model_enum": "MODEL_PLACEHOLDER_M526",
-      "parent_cascade_id": "6be0dc15-0009-4abb-ac0e-12d28a4996ce",
+      "parent_cascade_id": "<uuid>",
       "request_id": "<uuid>-0",
       "root_cascade_id": "<uuid>",
       "subagent_type": "self",
