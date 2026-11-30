@@ -26,6 +26,14 @@ All notable changes to this project are documented in this file.
 - **A suspended login no longer ends the turn unconditionally:** A Terms of Service `403` is account-scoped — agy reports it as `retryable: false` for that login while another stored login still serves the same request — so the suspension is recorded on the account and, when `ANTIGRAVITY_ACCOUNT_FAILOVER=1`, the request switches logins through the same path a `429` quota wall uses. The turn ends with the appeal guidance when no other login remains.
 - **Abandoned stream on failure:** A stream that fails mid-body now cancels its reader instead of walking away from it, so the upstream socket stops generating. The buffer that collects non-SSE lines is bounded too, so a proxy preamble or an HTML error page can no longer grow it for the life of the stream.
 - **Suspension message:** A Terms of Service `403` now includes the appeal form from `metadata.appeal_url`, and only when Google points it at the `forms.gle` host over https.
+- **SSE frames survive chunk boundaries and multi-line events:** The stream reader collects `data:` lines until the blank line that ends an event, ignores `event:`/`id:`/`retry:` control fields and `:` comments, and dispatches the event still in the buffer when the body ends. A frame that is not JSON fails the turn instead of dropping its delta, and a non-SSE body — a proxy preamble or an HTML error page — is read as text and surfaces its `error` document.
+- **A body that breaks after the headers is replayed once:** When the upstream drops the body or sends a corrupt frame after events already reached Pi, the turn re-sends the same request once and reuses the in-flight message instead of pushing a second `start`. An explicit upstream `error` frame and a caller abort are never replayed, and a second break is terminal.
+- **Synthetic tool-call IDs are stable across restarts:** A `functionCall` that arrives without an ID used a process-wide counter, so the matching `functionResponse` no longer lined up after Pi restarted. The fallback is now a hash of the call's name, ordinal, arguments and turn.
+- **Input tokens never go negative:** A `cachedContentTokenCount` above `promptTokenCount` subtracted below zero; it clamps at zero now.
+
+### Removed
+
+- **Dead thinking branch and unused schema:** `claude-*` no longer carries an unreachable `thinkingBudget` branch — every Claude model is covered by the `thinkingLevel` path — and the unused `callMcpToolSchema` helper is gone.
 - **Token and usage requests can no longer hang:** OAuth token exchange, refresh, the userinfo lookup, and `/antigravity.usage` carry a 30 s deadline, so a stalled socket fails with a timeout instead of blocking a session.
 - **Model probe failures are no longer cached:** A failed runtime-model probe is not stored in the 30-minute cache, so a recovered session finds its model again without a restart.
 

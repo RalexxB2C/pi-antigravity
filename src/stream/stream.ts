@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   calculateCost,
   createAssistantMessageEventStream,
@@ -125,12 +126,38 @@ const PLACEHOLDER_SYSTEM_TURN_TEXT = "Apply the active system instructions.";
  */
 const NEUTRAL_OPENER = "You are a coding agent helping the user with their project.";
 
-let toolCallCounter = 0;
-
-function sanitizeToolCallId(id: string, fallbackName?: string): string {
+/**
+ * Deterministic fallback for a missing function-call ID. A process-wide counter
+ * hands the same call a different ID after a Pi restart, so the functionCall and
+ * its functionResponse no longer line up. Hashing the call's stable inputs keeps
+ * the synthetic ID reproducible while still separating distinct calls.
+ */
+function sanitizeToolCallId(id: string, fallbackName?: string, seed?: string): string {
   const cleaned = id.replace(/[^a-zA-Z0-9_-]/g, "_");
   const capped = cleaned.slice(0, 64);
-  return capped || `${fallbackName || "tool"}_${++toolCallCounter}`;
+  if (capped) return capped;
+  const name = (fallbackName || "tool").replace(/[^a-zA-Z0-9_-]/g, "_");
+  const digest = createHash("sha256")
+    .update(seed || name)
+    .digest("hex");
+  // 24-char name prefix + "_" + 39 digest chars = the 64-char ID cap.
+  return `${name.slice(0, 24)}_${digest.slice(0, 39)}`;
+}
+
+/** Stable seed for a synthetic tool-call ID: name, ordinal, args and turn. */
+function toolCallIdSeed(
+  name: string | undefined,
+  index: number,
+  args: unknown,
+  turnId?: string,
+): string {
+  let argsText: string;
+  try {
+    argsText = JSON.stringify(args ?? {});
+  } catch {
+    argsText = String(args);
+  }
+  return `${name || "tool"}\n${index}\n${argsText}\n${turnId || ""}`;
 }
 
 /** Name a Pi tool travels under. The facade collapses everything else into `call_mcp_tool`. */
@@ -1751,6 +1778,24 @@ export async function fetchWithHeaderDeadline(
   }
 }
 
+/**
+ * An explicit upstream `error` frame (or raw JSON error document) is a terminal
+ * answer, not a transport break: replaying it would only replay the failure.
+ */
+const upstreamErrorFrame = Symbol("antigravity.upstreamErrorFrame");
+
+function markUpstreamErrorFrame(error: Error): Error {
+  (error as Error & { [upstreamErrorFrame]?: true })[upstreamErrorFrame] = true;
+  return error;
+}
+
+function isUpstreamErrorFrame(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error as Error & { [upstreamErrorFrame]?: true })[upstreamErrorFrame] === true
+  );
+}
+
 /** Exported for unit tests. */
 
 export async function streamResponse(
@@ -1760,6 +1805,8 @@ export async function streamResponse(
   model?: Model<Api>,
   /** A retry after events already reached pi must not announce a second start. */
   suppressStart = false,
+  /** Stable per-turn identifier mixed into synthetic tool-call IDs. */
+  turnId?: string,
 ): Promise<boolean> {
   if (!response.body) throw new Error("No response body");
   const reader = response.body.getReader();
@@ -1773,6 +1820,11 @@ export async function streamResponse(
   let hasContent = false;
   let sawFinishReason = false;
   let stray = "";
+  // `data:` lines of the event currently being assembled. SSE dispatches the
+  // event on the blank line after them, joining the lines with "\n".
+  let dataLines: string[] = [];
+  // Synthetic tool-call IDs count calls within this response, not the process.
+  let toolCallSeq = 0;
   const blocks = output.content;
   const blockIndex = () => blocks.length - 1;
 
@@ -1796,29 +1848,17 @@ export async function streamResponse(
     const status = typeof record.error?.code === "number" ? record.error.code : undefined;
     if (status !== undefined) setLastStatus(status);
     const friendly = friendlyAntigravityError(status, stray.slice(start));
-    throw new Error(status ? `${friendly} (${status})` : friendly);
+    throw markUpstreamErrorFrame(new Error(status ? `${friendly} (${status})` : friendly));
   };
 
-  const handleLine = (line: string) => {
-    if (!line.startsWith("data:")) {
-      consumeStray(line);
-      return;
-    }
-    const json = line.slice(5).trim();
-    if (!json || json === "[DONE]") return;
-
-    let chunk: StreamChunk;
-    try {
-      chunk = JSON.parse(json) as StreamChunk;
-    } catch {
-      return;
-    }
-
+  const handleChunk = (chunk: StreamChunk) => {
     if (chunk.error) {
       const status = typeof chunk.error.code === "number" ? chunk.error.code : undefined;
       if (status !== undefined) setLastStatus(status);
       const friendly = friendlyAntigravityError(status, JSON.stringify({ error: chunk.error }));
-      throw new Error(status ? `${friendly} (${status})` : chunk.error.message || friendly);
+      throw markUpstreamErrorFrame(
+        new Error(status ? `${friendly} (${status})` : chunk.error.message || friendly),
+      );
     }
 
     const responseData = chunk.response || chunk;
@@ -1873,7 +1913,11 @@ export async function streamResponse(
         const incoming = resolveIncomingCall(part.functionCall.name || "", part.functionCall.args);
         const toolCall: ToolCall = {
           type: "toolCall",
-          id: sanitizeToolCallId(rawId, part.functionCall.name),
+          id: sanitizeToolCallId(
+            rawId,
+            part.functionCall.name,
+            toolCallIdSeed(part.functionCall.name, toolCallSeq++, part.functionCall.args, turnId),
+          ),
           name: incoming.name,
           arguments: asToolCallArguments(incoming.args),
           ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
@@ -1911,7 +1955,8 @@ export async function streamResponse(
       const prompt = responseData.usageMetadata.promptTokenCount || 0;
       const cacheRead = responseData.usageMetadata.cachedContentTokenCount || 0;
       const thoughts = responseData.usageMetadata.thoughtsTokenCount || 0;
-      output.usage.input = prompt - cacheRead;
+      // A cache-hit count above the prompt total would otherwise go negative.
+      output.usage.input = Math.max(0, prompt - cacheRead);
       output.usage.output = (responseData.usageMetadata.candidatesTokenCount || 0) + thoughts;
       output.usage.reasoning = thoughts;
       output.usage.cacheRead = cacheRead;
@@ -1922,6 +1967,45 @@ export async function streamResponse(
         output.usage.cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
       }
     }
+  };
+
+  const dispatchEvent = () => {
+    if (dataLines.length === 0) return;
+    const payload = dataLines.join("\n");
+    dataLines = [];
+    const json = payload.trim();
+    if (!json || json === "[DONE]") return;
+    let chunk: StreamChunk;
+    try {
+      chunk = JSON.parse(json) as StreamChunk;
+    } catch {
+      // A raw JSON error document inside the frame still has to surface, then the
+      // frame itself is corruption: fail instead of dropping its delta silently.
+      consumeStray(payload);
+      throw new Error(
+        "Antigravity stream produced a data frame that is not valid JSON; the response was corrupted mid-stream.",
+      );
+    }
+    handleChunk(chunk);
+  };
+
+  const handleLine = (line: string) => {
+    if (line === "") {
+      // Blank line: dispatch the event assembled from the preceding data lines.
+      dispatchEvent();
+      return;
+    }
+    if (line.startsWith(":")) return; // SSE comment / keep-alive
+    if (line.startsWith("data:")) {
+      // SSE strips at most one space after the colon; the rest is payload.
+      dataLines.push(line.slice(5).replace(/^ /, ""));
+      return;
+    }
+    // event:, id: and retry: are control fields this endpoint does not use, so
+    // they must not be mistaken for stray proxy text.
+    if (line.startsWith("event:") || line.startsWith("id:") || line.startsWith("retry:")) return;
+    // A non-SSE body (proxy preamble, HTML/JSON error page) arrives as plain lines.
+    consumeStray(line);
   };
 
   const ensureStarted = () => {
@@ -1973,6 +2057,8 @@ export async function streamResponse(
 
     buffer += decoder.decode();
     if (buffer.length > 0) handleLine(buffer.replace(/\r$/, ""));
+    // Dispatch an event whose blank-line terminator was cut off by EOF.
+    dispatchEvent();
     if (!sawFinishReason) {
       throw new Error(
         "Antigravity stream ended without a finish reason; the response was terminated before completion.",
@@ -2251,6 +2337,9 @@ export function streamAntigravity(
       const capacityAttempts = capacityAttemptLimit();
       let capacityAttempt = 0;
       let emptyAttempt = 0;
+      // A replay after headers already passed is allowed exactly once (see the
+      // streamResponse catch below).
+      let midStreamReplayed = false;
 
       while (true) {
         if (opts.signal?.aborted) throw new Error("Request was aborted");
@@ -2498,13 +2587,29 @@ export function streamAntigravity(
         });
 
         try {
-          received = await streamResponse(response, stream, output, model, streamStarted);
+          received = await streamResponse(response, stream, output, model, streamStarted, turnKey);
         } catch (error) {
           if (usedCachedProbe) {
             preferredCapacityRoutes.delete(routeKey);
             if (!opts.signal?.aborted && output.content.length === 0) {
               continue;
             }
+          }
+          // Exactly one mid-stream replay: a break after the headers means the
+          // upstream dropped the body or a frame was corrupted, and re-sending the
+          // same request usually recovers it. A second break is not replayable --
+          // it would only multiply latency and duplicate partial output -- and
+          // neither caller cancellation nor an explicit upstream error frame is.
+          if (!midStreamReplayed && !opts.signal?.aborted && !isUpstreamErrorFrame(error)) {
+            midStreamReplayed = true;
+            // Events already reached pi, so the replay must keep updating the
+            // partial message instead of announcing a second start.
+            if (output.content.length > 0) streamStarted = true;
+            output.content = [];
+            output.errorMessage = undefined;
+            output.rawStopReason = undefined;
+            output.stopReason = StopReason.Stop;
+            continue;
           }
           throw error;
         }

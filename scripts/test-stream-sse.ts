@@ -9,7 +9,8 @@ import { streamResponse } from "../src/stream/stream.js";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 
 function sse(payload: unknown): string {
-  return `data: ${JSON.stringify(payload)}\n`;
+  // SSE dispatches an event at the blank line after its data lines.
+  return `data: ${JSON.stringify(payload)}\n\n`;
 }
 
 const BODY =
@@ -225,6 +226,101 @@ async function main() {
     (await run([sse({ response: { candidates: [{ content: { parts: [] }, finishReason: "OTHER" }] } })]))
       .output.errorMessage?.includes("finishReason=OTHER") === true,
     "an unrecognised finish reason is reported verbatim",
+  );
+
+  // One event may span several `data:` lines: they are only a payload after the
+  // blank-line separator, joined with "\n". A parser that parses each line on its
+  // own drops every fragment of this frame.
+  const multiLineBody =
+    [
+      ": keep-alive comment",
+      "event: message",
+      "id: 7",
+      "retry: 1000",
+      'data: {"response": {',
+      'data:   "candidates": [',
+      'data:     {"content": {"parts": [{"text": "multi"}]}, "finishReason": "STOP"}',
+      "data:   ]",
+      "data: }}",
+    ].join("\n") +
+    "\n" +
+    "\n";
+  for (const size of [1, 2, 7, multiLineBody.length]) {
+    const multi = await run(splitEvery(multiLineBody, size));
+    const text = multi.output.content
+      .filter((b) => b.type === "text")
+      .map((b) => (b as { text: string }).text)
+      .join("");
+    assert(text === "multi", `multi-line data (chunk ${size}): text ${JSON.stringify(text)}`);
+    assert(multi.output.stopReason === "stop", `multi-line data (chunk ${size}): stopReason`);
+  }
+
+  // A pretty-printed frame cut at a JSON-safe boundary also parses only once joined.
+  const cutFrameBody = [
+    'data: {"response":{"candidates":[{"content":{"parts":[{"text":"cut"}]},',
+    'data: "finishReason":"STOP"}]}}',
+    "",
+    "",
+  ].join("\n");
+  for (const size of [1, 3, 11, cutFrameBody.length]) {
+    const cut = await run(splitEvery(cutFrameBody, size));
+    const text = cut.output.content
+      .filter((b) => b.type === "text")
+      .map((b) => (b as { text: string }).text)
+      .join("");
+    assert(text === "cut", `cut frame (chunk ${size}): text ${JSON.stringify(text)}`);
+    assert(cut.output.stopReason === "stop", `cut frame (chunk ${size}): stopReason`);
+  }
+
+  // A data frame that is still not JSON after joining is corruption, not a
+  // foreign body: it must fail instead of silently dropping the delta.
+  await rejects(run(["data: {\n\n"]), /not valid JSON/);
+
+  // Synthetic tool-call IDs must be reproducible across process restarts and
+  // distinct for distinct calls, so a global counter is not acceptable.
+  const syntheticIdBody = (name: string, path: string): string =>
+    sse({
+      response: {
+        candidates: [
+          {
+            content: { parts: [{ functionCall: { name, args: { path } } }] },
+            finishReason: "STOP",
+          },
+        ],
+      },
+    });
+  const idOf = (result: Awaited<ReturnType<typeof run>>): string =>
+    (result.output.content.find((b) => b.type === "toolCall") as { id: string }).id;
+  const firstRun = await run([syntheticIdBody("read", "a.ts")]);
+  const secondRun = await run([syntheticIdBody("read", "a.ts")]);
+  const id = idOf(firstRun);
+  assert(id === idOf(secondRun), `synthetic id is stable, got ${id} and ${idOf(secondRun)}`);
+  assert(/^[a-zA-Z0-9_-]{1,64}$/.test(id), `synthetic id is valid, got ${JSON.stringify(id)}`);
+  assert(
+    id !== idOf(await run([syntheticIdBody("read", "b.ts")])),
+    "synthetic ids differ for different arguments",
+  );
+  assert(
+    id !== idOf(await run([syntheticIdBody("write", "a.ts")])),
+    "synthetic ids differ for different tool names",
+  );
+
+  // A cache-hit count above the prompt total must not make input negative.
+  const overCachedBody = sse({
+    response: {
+      candidates: [{ content: { parts: [{ text: "x" }] }, finishReason: "STOP" }],
+      usageMetadata: {
+        promptTokenCount: 10,
+        cachedContentTokenCount: 40,
+        candidatesTokenCount: 1,
+        totalTokenCount: 11,
+      },
+    },
+  });
+  const overCachedRun = await run([overCachedBody]);
+  assert(
+    overCachedRun.output.usage.input === 0,
+    `input clamps at zero, got ${overCachedRun.output.usage.input}`,
   );
 
   console.log(`stream SSE: ${sizes.length} chunk-boundary cases passed`);
