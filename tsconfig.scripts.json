@@ -1,0 +1,20 @@
+{
+  // Type checking for the scripts that are not part of `yarn typecheck`.
+  //
+  // `scripts/` holds two different kinds of file. The test corpus (`scripts/test-*.ts`)
+  // is executed, not compiled: it runs through `run-ts.mjs`, and several fixtures pass
+  // structural subsets of pi's types on purpose, which strict checking rejects at about
+  // 70 sites. Those files are gated by running them in `yarn test`, so they stay out of
+  // this config. Everything else in `scripts/` is tooling this project must keep honest
+  // — request-body diffs, premise probes, schema smoke tests — and it is checked here.
+  //
+  // Run: yarn typecheck:scripts
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "noUnusedLocals": false,
+    "noUnusedParameters": false
+  },
+  "include": ["scripts/**/*.ts"],
+  "exclude": ["scripts/test-*.ts"]
+}

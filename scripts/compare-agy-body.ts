@@ -150,7 +150,9 @@ function builtBodies(): { agent: JsonValue; search: JsonValue } {
     "gemini-4-hydrogen-medium",
   );
   const search = buildSearchRequest({ query: "current Bitcoin price in USD" }, "gemini-3.5-flash-lite", "<project>");
-  return { agent, search };
+  // SAFETY: the diff walks these bodies as generic JSON; their declared types carry
+  // optional keys the walker tolerates.
+  return { agent: agent as unknown as JsonValue, search: search as unknown as JsonValue };
 }
 
 // ------------------------------------------------------------- captured bodies
@@ -214,7 +216,6 @@ function parseJson(text: string, path: string): JsonValue {
 
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const UUID_ANY = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
-const PROMPT_MARKER = /^<system-prompt:\d+>$/;
 
 /**
  * Replace values that change on every run (ids, epochs, prompt text) with stable
@@ -268,16 +269,17 @@ function normalizeLabels(value: JsonValue): JsonValue {
 /**
  * The prompt is client-specific, but its section skeleton is not: reduce each part
  * to its tag list so a wrong section, a missing section, or a wrong order shows up
- * as a structural difference instead of hiding behind a length marker.
+ * as a structural difference instead of hiding behind a length marker. A part with
+ * no tags is reduced to its length, and every reduction keeps the same single key
+ * so the diff reports sections rather than the shape of this function's output.
  */
 function normalizeSystemInstruction(value: JsonValue): JsonValue {
   if (!isRecord(value) || !Array.isArray(value.parts)) return normalize(value);
   const normalized = value.parts.map((part) => {
     const text = isRecord(part) ? part.text : undefined;
-    if (typeof text === "string" && PROMPT_MARKER.test(text)) return { text };
     if (typeof text !== "string") return { text: "<part>" };
     const sections = [...text.matchAll(/^<([a-z_]+)>$/gm)].map((match) => match[1]!);
-    return { text: sections.length > 0 ? `<sections:${sections.join(",")}>` : "<unnamed>", sections };
+    return { text: sections.length > 0 ? `<sections:${sections.join(",")}>` : `<system-prompt:${text.length}>` };
   });
   return { ...value, parts: normalized };
 }

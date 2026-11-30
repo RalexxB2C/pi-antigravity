@@ -34,7 +34,8 @@
     "node": ">=22.19.0"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit",
+    "typecheck": "NODE_OPTIONS=--max-old-space-size=8192 tsc --noEmit",
+    "typecheck:scripts": "NODE_OPTIONS=--max-old-space-size=8192 tsc -p tsconfig.scripts.json",
     "lint": "eslint src scripts/test-web-fetch.ts scripts/test-reader-foundations.ts scripts/smoke-fetch-policy.ts",
     "lint:fix": "eslint src --fix",
     "format": "prettier --write .",
@@ -46,7 +47,7 @@
     "smoke:tools": "node scripts/run-ts.mjs scripts/smoke-tool-schema.ts",
     "smoke:models": "node scripts/run-ts.mjs scripts/smoke-all-models.mjs",
     "audit": "yarn npm audit --environment production --recursive && yarn npm audit --severity high --all --recursive",
-    "check": "yarn typecheck && yarn lint && yarn format:check && yarn security-check && yarn test && yarn audit"
+    "check": "yarn typecheck && yarn typecheck:scripts && yarn lint && yarn format:check && yarn security-check && yarn test && yarn audit"
   },
   "pi": {
     "extensions": [

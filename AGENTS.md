@@ -38,8 +38,11 @@ it report back with `hc send $HC_TERMINAL_ID "<result, files, verification>"`.
 
 ## Verifying local changes
 
-Run the checkout's own checks from the checkout (`yarn typecheck`, `yarn test`,
-`yarn check`, `node scripts/...`, a real `pi -p` turn against the checkout where
-applicable). Do not
+Run the checkout's own checks from the checkout (`yarn typecheck`, `yarn typecheck:scripts`,
+`yarn test`, `yarn check`, `node scripts/...`, a real `pi -p` turn against the checkout where
+applicable). `yarn typecheck` covers `src/`; `yarn typecheck:scripts` covers the tooling in
+`scripts/` that `tsconfig.json` excludes, and both run under `yarn check`. `scripts/test-*.ts`
+stay out of it on purpose: they are executed by `yarn test` and several fixtures pass
+structural subsets of pi's types that strict checking rejects by design. Do not
 prove a change by reinstalling it from disk. If a commit is needed for an integration
 check, push it first, then install or update from the GitHub source.

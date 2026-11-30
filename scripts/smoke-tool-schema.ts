@@ -67,8 +67,7 @@ const modelCases = [
 
 for (const { label, modelId, effort } of modelCases) {
   const runtimeModel = getAntigravityRequestModelId(modelId, effort);
-  const isCustomBackend = modelId.startsWith("claude-") || modelId.startsWith("gpt-oss-");
-  const tools = convertTools([schemaProbeTool], isCustomBackend);
+  const tools = convertTools([schemaProbeTool]);
   const response = await fetch(
     `${endpointCandidates()[0]}/v1internal:streamGenerateContent?alt=sse`,
     {
