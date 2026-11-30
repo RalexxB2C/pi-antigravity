@@ -216,6 +216,7 @@ export function redactSecrets(text: string): string {
 }
 
 const VALIDATION_URL_HOST = "accounts.google.com";
+const APPEAL_URL_HOST = "forms.gle";
 
 /** Accept only the Google account-verification host, never an arbitrary redirect. */
 export function safeValidationUrl(value: unknown): string | undefined {
@@ -249,6 +250,30 @@ export function extractValidationUrl(text: string): string | undefined {
   }
   const match = text.match(/https:\/\/accounts\.google\.com\/[^\s"'<>\\]+/);
   return match ? safeValidationUrl(match[0].replace(/[),.;]+$/, "")) : undefined;
+}
+
+/** Google's suspension body carries the appeal form in `metadata.appeal_url`. */
+export function extractAppealUrl(text: string): string | undefined {
+  try {
+    const parsed = JSON.parse(text) as { error?: { details?: unknown } };
+    const details = parsed.error?.details;
+    if (Array.isArray(details)) {
+      for (const detail of details) {
+        if (!isRecord(detail) || !isRecord(detail.metadata)) continue;
+        const value = detail.metadata.appeal_url;
+        if (typeof value !== "string") continue;
+        try {
+          const url = new URL(value);
+          if (url.protocol === "https:" && url.hostname === APPEAL_URL_HOST) return url.toString();
+        } catch {
+          // not a URL
+        }
+      }
+    }
+  } catch {
+    // not JSON
+  }
+  return undefined;
 }
 
 /** Keep session-bearing verification links out of doctor output and stored diagnostics. */

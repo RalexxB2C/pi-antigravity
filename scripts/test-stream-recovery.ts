@@ -31,7 +31,12 @@ try {
       {
         error: {
           message: "Permission denied",
-          details: [{ reason: "TOS_VIOLATION" }],
+          details: [
+            {
+              reason: "TOS_VIOLATION",
+              metadata: { appeal_url: "https://forms.gle/hGzM9MEUv2azZsrb9" },
+            },
+          ],
         },
       },
       { status: 403 },
@@ -40,6 +45,7 @@ try {
   const suspended = await streamAntigravity(model, { messages: [] }, options).result();
   assert.equal(suspended.stopReason, "error");
   assert.match(suspended.errorMessage ?? "", /follow Google's appeal instructions/);
+  assert.match(suspended.errorMessage ?? "", /https:\/\/forms\.gle\/hGzM9MEUv2azZsrb9/);
   assert.equal(suspensionCalls, 1, "account suspension is terminal on a cached route");
 
   clearCapacityRouteCache();
@@ -52,6 +58,7 @@ try {
   };
   const suspendedWithoutCache = await streamAntigravity(model, { messages: [] }, options).result();
   assert.match(suspendedWithoutCache.errorMessage ?? "", /follow Google's appeal instructions/);
+  assert.ok(!/forms\.gle/.test(suspendedWithoutCache.errorMessage ?? ""), "no link when Google sends none");
   assert.equal(suspensionCalls, 1, "account suspension is terminal on the first endpoint");
 
   globalThis.fetch = (async () => { throw new Error("transport timed out"); }) as typeof fetch;

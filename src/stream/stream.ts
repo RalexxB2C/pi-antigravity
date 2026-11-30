@@ -61,7 +61,12 @@ import {
   getThinkingConfig,
   PROVIDER_ID,
 } from "../models/models.js";
-import { extractValidationUrl, redactSecrets, safeError } from "../utils/security.js";
+import {
+  extractAppealUrl,
+  extractValidationUrl,
+  redactSecrets,
+  safeError,
+} from "../utils/security.js";
 import {
   ANTIGRAVITY_API,
   type ActiveBlock,
@@ -1334,7 +1339,8 @@ export function friendlyAntigravityError(status: number | undefined, text: strin
   }
   if (status === 403) {
     if (isTermsSuspension(status, text)) {
-      return "Google disabled Antigravity access for a Terms of Service violation. Stop using consumer Antigravity through this extension. Open the official Antigravity client with the affected account and follow Google's appeal instructions.";
+      const appeal = extractAppealUrl(text);
+      return `Google disabled Antigravity access for a Terms of Service violation. Stop using consumer Antigravity through this extension. Open the official Antigravity client with the affected account and follow Google's appeal instructions.${appeal ? ` Appeal form: ${appeal}` : ""}`;
     }
     const verifyUrl = extractValidationUrl(text);
     const verifyHint = verifyUrl
