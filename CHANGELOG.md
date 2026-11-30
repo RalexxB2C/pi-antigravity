@@ -18,6 +18,8 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- **Thinking levels follow the CLI:** Effort models send `generationConfig.thinkingConfig.thinkingLevel` — `LOW`, `MEDIUM`, `HIGH`, and the number `100` for `xhigh` — instead of the `thinkingBudget` they used to carry, so `minimal`/`low`/`medium`/`high`/`xhigh`/`max` land on what agy 1.5.20 puts on the wire. Families that are budget-based keep `thinkingBudget`, so `gpt-oss-120b` still asks for `8192`.
+- **A suspended login no longer ends the turn:** A Terms of Service `403` is account-scoped — agy reports it as `retryable: false` for that login while another stored login still serves the same request — so the request now switches accounts through the same path a `429` quota wall already used. The turn ends with the appeal guidance only when no other login remains.
 - **Abandoned stream on failure:** A stream that fails mid-body now cancels its reader instead of walking away from it, so the upstream socket stops generating. The buffer that collects non-SSE lines is bounded too, so a proxy preamble or an HTML error page can no longer grow it for the life of the stream.
 - **Suspension message:** A Terms of Service `403` now includes the appeal form from `metadata.appeal_url`, and only when Google points it at the `forms.gle` host over https.
 - **Token and usage requests can no longer hang:** OAuth token exchange, refresh, the userinfo lookup, and `/antigravity.usage` carry a 30 s deadline, so a stalled socket fails with a timeout instead of blocking a session.
