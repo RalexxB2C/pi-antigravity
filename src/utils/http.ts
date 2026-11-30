@@ -1,3 +1,6 @@
+import { createRequire } from "node:module";
+import { dirname } from "node:path";
+import type * as Undici from "undici";
 import { antigravityEnv } from "./util.js";
 
 /**
@@ -61,14 +64,137 @@ async function getDispatcher(): Promise<unknown> {
   return dispatcherPromise;
 }
 
+/**
+ * Pi's Bun runtime aliases bare Undici imports to its built-in copy, which can
+ * ignore npm ProxyAgent dispatchers. Load the npm package explicitly only when
+ * ANTIGRAVITY_PROXY is used; the default native-fetch path stays unchanged.
+ */
+const nodeRequire = createRequire(import.meta.url);
+type UndiciRuntime = typeof Undici;
+let proxyRuntime: UndiciRuntime | undefined;
+
+interface ProxyAgentState {
+  agent: Undici.ProxyAgent;
+  activeRequests: number;
+  retired: boolean;
+  closePromise?: Promise<void>;
+}
+
+let proxyAgentState: ProxyAgentState | undefined;
+let proxyAgentUrl: string | undefined;
+
+function getProxyRuntime(): UndiciRuntime {
+  if (!proxyRuntime) {
+    const undiciDir = dirname(nodeRequire.resolve("undici/package.json"));
+    proxyRuntime = nodeRequire(undiciDir) as UndiciRuntime;
+  }
+  return proxyRuntime;
+}
+
+function closeRetiredProxyAgent(state: ProxyAgentState): void {
+  if (!state.retired || state.activeRequests > 0 || state.closePromise) return;
+  state.closePromise = state.agent.close().catch(() => {});
+}
+
+function retireProxyAgent(state: ProxyAgentState | undefined): void {
+  if (!state) return;
+  state.retired = true;
+  closeRetiredProxyAgent(state);
+}
+
+function getProxyAgentState(proxyUrl: string): ProxyAgentState {
+  if (proxyAgentState && proxyAgentUrl === proxyUrl) return proxyAgentState;
+
+  const { ProxyAgent } = getProxyRuntime();
+  let agent: Undici.ProxyAgent;
+  try {
+    const url = new URL(proxyUrl);
+    if (!["http:", "https:", "socks5:"].includes(url.protocol)) {
+      throw new Error("Unsupported proxy protocol");
+    }
+    agent = new ProxyAgent(url.href);
+  } catch {
+    // URL parser and dispatcher errors can contain proxy credentials.
+    throw new Error("Invalid ANTIGRAVITY_PROXY: expected an HTTP, HTTPS, or SOCKS5 proxy URL.");
+  }
+  const nextState: ProxyAgentState = {
+    agent,
+    activeRequests: 0,
+    retired: false,
+  };
+  const previousState = proxyAgentState;
+  proxyAgentState = nextState;
+  proxyAgentUrl = proxyUrl;
+  retireProxyAgent(previousState);
+  return nextState;
+}
+
+/** Return the current explicit proxy and retire the old agent when configuration is removed. */
+export function configuredAntigravityProxy(): string | undefined {
+  const proxyUrl = antigravityEnv("PROXY")?.trim();
+  if (proxyUrl) return proxyUrl;
+
+  const previousState = proxyAgentState;
+  proxyAgentState = undefined;
+  proxyAgentUrl = undefined;
+  retireProxyAgent(previousState);
+  return undefined;
+}
+
+/** Fetch through the explicit Antigravity proxy using one compatible npm Undici runtime. */
+export async function fetchWithAntigravityProxy(
+  input: string | URL,
+  init: RequestInit,
+  proxyUrl: string,
+): Promise<Response> {
+  const runtime = getProxyRuntime();
+  const proxyState = getProxyAgentState(proxyUrl);
+  proxyState.activeRequests += 1;
+  try {
+    const response = await runtime.fetch(input, {
+      ...init,
+      dispatcher: proxyState.agent,
+    } as Parameters<UndiciRuntime["fetch"]>[1]);
+    // SAFETY: npm Undici's fetch resolves to its own Response class, which is not
+    // nominally assignable to the DOM lib type but implements the same spec surface
+    // the provider reads (status, ok, headers, text, json, body).
+    return response as unknown as Response;
+  } finally {
+    // Fetch resolves after the final redirect's response headers arrive. Graceful
+    // agent close still waits for the response body after this dispatch is released.
+    proxyState.activeRequests -= 1;
+    closeRetiredProxyAgent(proxyState);
+  }
+}
+
 /** fetch() bound to this provider's keep-alive connection pool when available. */
 export async function antigravityFetch(
   input: string | URL,
   init: RequestInit = {},
+  options: { external?: boolean } = {},
 ): Promise<Response> {
+  // Source URLs are validated against local DNS before fetching. A provider proxy
+  // can resolve names in a different network, so keep source requests on their existing path.
+  const explicitProxy = options.external ? undefined : configuredAntigravityProxy();
+  if (explicitProxy) {
+    return fetchWithAntigravityProxy(input, init, explicitProxy);
+  }
+
+  const target = httpOnlyUrl(input);
   const dispatcher = await getDispatcher();
-  if (!dispatcher) return fetch(input, init);
-  return fetch(input, { ...init, dispatcher } as DispatcherInit);
+  // pi-lens-ignore: ts-ssrf -- this module fetches provider endpoints and DNS-validated source pages; non-HTTP schemes are refused above.
+  if (!dispatcher) return fetch(target, init);
+  // pi-lens-ignore: ts-ssrf -- same boundary as above; the URL is scheme-checked by httpOnlyUrl.
+  return fetch(target, { ...init, dispatcher } as DispatcherInit);
+}
+
+/** Refuse non-HTTP schemes so a caller-supplied URL cannot reach file or IPC handlers. */
+function httpOnlyUrl(input: string | URL): string | URL {
+  const protocol = input instanceof URL ? input.protocol : new URL(input).protocol;
+  if (protocol !== "https:" && protocol !== "http:") {
+    throw new Error(`Refusing to fetch a non-HTTP URL (${protocol}).`);
+  }
+  return input;
 }
 
 /**

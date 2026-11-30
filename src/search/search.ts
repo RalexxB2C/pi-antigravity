@@ -190,17 +190,13 @@ export function buildSearchRequest(
   };
 }
 
-/** Read candidates from either the wrapped Antigravity or direct Gemini response. */
-function candidateList(data: unknown): unknown {
+/** Read the first candidate from either the wrapped Antigravity or direct Gemini response. */
+function firstCandidate(data: unknown): Record<string, unknown> | undefined {
   if (!isRecord(data)) return undefined;
-  if (isRecord(data.response)) return data.response.candidates;
-  return data.candidates;
-}
-
-/** Return the first array entry without assuming its response shape. */
-function firstUnknownItem(value: unknown): unknown {
-  if (!Array.isArray(value)) return undefined;
-  return (value as unknown[])[0];
+  const candidates = isRecord(data.response) ? data.response.candidates : data.candidates;
+  if (!Array.isArray(candidates)) return undefined;
+  const first: unknown = candidates[0];
+  return isRecord(first) ? first : undefined;
 }
 
 /**
@@ -330,6 +326,7 @@ function remember(map: Map<string, string>, key: string, value: string): void {
 function withDeadline(signal: AbortSignal | undefined, ms: number): AbortSignal {
   const timeout = AbortSignal.timeout(ms);
   if (!signal) return timeout;
+  // SAFETY: AbortSignal.any is present at runtime but missing from the ES2022 lib types.
   const anyFn = (AbortSignal as unknown as { any?: (signals: AbortSignal[]) => AbortSignal }).any;
   return anyFn ? anyFn([signal, timeout]) : signal;
 }
@@ -489,10 +486,14 @@ function isGroundingRedirectUrl(raw: string): boolean {
 async function resolveGroundingRedirect(url: string, signal?: AbortSignal): Promise<string> {
   if (!isGroundingRedirectUrl(url)) return "";
   try {
-    const response = await antigravityFetch(url, {
-      redirect: "manual",
-      signal: withDeadline(signal, SOURCE_ENRICH_TIMEOUT_MS),
-    });
+    const response = await antigravityFetch(
+      url,
+      {
+        redirect: "manual",
+        signal: withDeadline(signal, SOURCE_ENRICH_TIMEOUT_MS),
+      },
+      { external: true },
+    );
     const location = response.headers.get("location");
     if (response.status < 300 || response.status >= 400 || !location) return "";
     const next = new URL(location, url).toString();
@@ -563,11 +564,15 @@ async function fetchPageTitle(url: string, signal?: AbortSignal): Promise<string
     if (!(await isFetchablePageUrl(current))) return "";
     let response: Response;
     try {
-      response = await antigravityFetch(current, {
-        redirect: "manual",
-        signal: deadline,
-        headers: { "User-Agent": "Mozilla/5.0 (compatible; pi-antigravity/1.0)" },
-      });
+      response = await antigravityFetch(
+        current,
+        {
+          redirect: "manual",
+          signal: deadline,
+          headers: { "User-Agent": "Mozilla/5.0 (compatible; pi-antigravity/1.0)" },
+        },
+        { external: true },
+      );
     } catch {
       return "";
     }
@@ -939,7 +944,7 @@ export async function executeAntigravitySearch(options: ExecuteSearchOptions): P
         }
 
         const data: unknown = await response.json();
-        const cand = firstUnknownItem(candidateList(data));
+        const cand = firstCandidate(data);
 
         const candidateText =
           isRecord(cand) && isRecord(cand.content) && Array.isArray(cand.content.parts)
