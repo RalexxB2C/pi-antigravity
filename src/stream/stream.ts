@@ -87,6 +87,14 @@ import {
 } from "../types/types.js";
 import { toAgyToolName, toPiToolName } from "./tool-names.js";
 import {
+  CALL_MCP_TOOL,
+  agyNameFor,
+  callMcpToolSchema,
+  isToolFacadeEnabled,
+  toAgyCall,
+  toPiCall,
+} from "./agy-tool-facade.js";
+import {
   antigravityEnv,
   antigravityRequestEnvelope,
   isRecord,
@@ -122,6 +130,20 @@ function sanitizeToolCallId(id: string, fallbackName?: string): string {
   const cleaned = id.replace(/[^a-zA-Z0-9_-]/g, "_");
   const capped = cleaned.slice(0, 64);
   return capped || `${fallbackName || "tool"}_${++toolCallCounter}`;
+}
+
+/** Name a Pi tool travels under. The facade collapses everything else into `call_mcp_tool`. */
+function outgoingToolName(piName: string): string {
+  return isToolFacadeEnabled() ? agyNameFor(piName) : toAgyToolName(piName);
+}
+
+/** Map a model-issued call back to the Pi tool that runs it. */
+function resolveIncomingCall(name: string, args: unknown): { name: string; args: unknown } {
+  if (isToolFacadeEnabled()) {
+    const facade = toPiCall(name, args);
+    if (facade) return facade;
+  }
+  return { name: toPiToolName(name), args };
 }
 
 function toolCallIdNeeded(modelId: string, runtimeModel: string): boolean {
@@ -418,10 +440,11 @@ function convertMessagesWithMetadata(
             const rawId = block.id || "";
             if (rawId) droppedToolCallIds.delete(rawId);
             else droppedEmptyToolCalls.delete(block.name);
+            const outgoing = toAgyCall(block.name, block.arguments ?? {});
             parts.push({
               functionCall: {
-                name: toAgyToolName(block.name),
-                args: block.arguments ?? {},
+                name: outgoing.name,
+                args: asToolCallArguments(outgoing.args),
                 ...(toolCallIdNeeded(model.id, runtimeModel)
                   ? { id: sanitizeToolCallId(block.id || "", block.name) }
                   : {}),
@@ -486,7 +509,7 @@ function convertMessagesWithMetadata(
       } else {
         const part: GeminiFunctionResponsePart = {
           functionResponse: {
-            name: toAgyToolName(msg.toolName),
+            name: outgoingToolName(msg.toolName),
             response: msg.isError ? { error: responseText } : { output: responseText },
             ...(toolCallIdNeeded(model.id, runtimeModel)
               ? { id: sanitizeToolCallId(msg.toolCallId || "", msg.toolName) }
@@ -965,6 +988,9 @@ export function convertTools(
 
   const warnings: string[] = [];
   const functionDeclarations = tools.flatMap((tool) => {
+    const declaredName = outgoingToolName(tool.name);
+    if (declaredName === CALL_MCP_TOOL) return [];
+
     const dereferenced = dereferenceSchema(tool.parameters);
     if (dereferenced.issues.length > 0) {
       const detail = dereferenced.issues
@@ -978,12 +1004,21 @@ export function convertTools(
     const schema = stripMetaSchema(rootObject);
     return [
       {
-        name: toAgyToolName(tool.name),
+        name: declaredName,
         description: tool.description,
         parameters: normalizeCustomToolSchema(schema),
       },
     ];
   });
+
+  if (isToolFacadeEnabled()) {
+    functionDeclarations.push({
+      name: CALL_MCP_TOOL,
+      description:
+        "Call a lazy-loaded tool by name. Read the tool's schema file first when one is available.",
+      parameters: callMcpToolSchema(),
+    });
+  }
 
   setLastToolSchemaWarnings(warnings.length ? warnings : undefined);
   if (!functionDeclarations.length) return undefined;
@@ -1491,8 +1526,8 @@ function createOutput(model: Model<Api>): AssistantMessage {
   };
 }
 
-function asToolCallArguments(args: Record<string, unknown> | undefined): ToolCall["arguments"] {
-  return (args ?? {}) as ToolCall["arguments"];
+function asToolCallArguments(args: unknown): ToolCall["arguments"] {
+  return (isRecord(args) ? args : {}) as ToolCall["arguments"];
 }
 
 /** Default response-header deadline for streaming requests (see fetchWithHeaderDeadline). */
@@ -1827,11 +1862,12 @@ export async function streamResponse(
         hasContent = true;
         finishCurrent();
         const rawId = part.functionCall.id || "";
+        const incoming = resolveIncomingCall(part.functionCall.name || "", part.functionCall.args);
         const toolCall: ToolCall = {
           type: "toolCall",
           id: sanitizeToolCallId(rawId, part.functionCall.name),
-          name: toPiToolName(part.functionCall.name || ""),
-          arguments: asToolCallArguments(part.functionCall.args),
+          name: incoming.name,
+          arguments: asToolCallArguments(incoming.args),
           ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
         };
         blocks.push(toolCall);

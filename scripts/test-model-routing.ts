@@ -160,6 +160,11 @@ for (const configuredModel of ANTIGRAVITY_MODELS) {
   );
 }
 
+// These cases exercise schema normalisation on synthetic tool names, which the agy
+// tool facade would collapse into `call_mcp_tool`. Facade coverage lives in
+// scripts/test-agy-tool-facade.ts.
+process.env.ANTIGRAVITY_TOOL_FACADE = "0";
+
 const booleanUnionTool = {
   name: "boolean_union",
   description: "Exercises Pi's boolean enum schema shape.",
