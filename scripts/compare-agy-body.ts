@@ -150,20 +150,13 @@ const TOOLS = [
   { name: "google_search", description: "Search the web.", parameters: { type: "object" as const } },
 ].map((tool) => ({ ...tool, parameters: { ...tool.parameters, properties: {} } }));
 
-interface Bodies {
-  agent: JsonValue;
-  search: JsonValue;
-  subagent: JsonValue;
-}
-
-/** A capture may hold only some of the turn kinds; each is optional here. */
 interface FoundBodies {
   agent?: Json;
   search?: Json;
   subagent?: Json;
 }
 
-function builtBodies(): Bodies {
+function builtBodies(): FoundBodies {
   // SAFETY: buildRequest and buildSearchRequest accept a structural subset of pi's
   // Context; the fixture below supplies exactly the keys they read.
   const context = {
@@ -187,11 +180,11 @@ function builtBodies(): Bodies {
     buildRequest(model, context, "<project>", { reasoning: "medium" }, "gemini-4-hydrogen-medium"),
   );
   // SAFETY: the diff walks these bodies as generic JSON; their declared types carry
-  // optional keys the walker tolerates.
+  // optional keys the walker tolerates, and a built body always names all three.
   return {
-    agent: agent as unknown as JsonValue,
-    search: search as unknown as JsonValue,
-    subagent: subagent as unknown as JsonValue,
+    agent: agent as unknown as Json,
+    search: search as unknown as Json,
+    subagent: subagent as unknown as Json,
   };
 }
 
@@ -263,7 +256,7 @@ function saveFixtures(path: string): void {
   mkdirSync(FIXTURE_DIR, { recursive: true });
   // Saved normalized: the fixture must carry the shape, not agy's prompt text or its
   // per-run ids. Normalization is idempotent, so comparing a saved fixture is safe.
-  const targets: Array<[keyof Bodies, string]> = [
+  const targets: Array<[keyof FoundBodies, string]> = [
     ["agent", AGENT_FIXTURE],
     ["search", SEARCH_FIXTURE],
     ["subagent", SUBAGENT_FIXTURE],
