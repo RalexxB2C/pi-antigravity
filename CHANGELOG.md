@@ -4,11 +4,9 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
-### Added
-
-- **System prompt folding above the consumer cap:** Instructions now fold into the first user turn as soon as the assembled parts exceed 126 characters, the size the consumer endpoint accepts in `systemInstruction`, instead of waiting for a `429` replay. This reverses the 0.15.0 decision to keep the first request native. Short prompts stay native and `ANTIGRAVITY_INLINE_SYSTEM=off` still disables folding entirely.
-
 ### Changed
+
+- **System prompt placement is native, and the length premise is retracted:** Instructions stay in the wire-native `systemInstruction` at any size. Measured against the consumer endpoint, a 40 000-character `systemInstruction` answers `200` while the 126-character Pi identity sentence answers `429`, so the 126-character fold that this fork added above the 0.15.0 behaviour was built on a false premise and is removed. The identity rewrite stays, and the one-shot fold-and-replay on a generic `429` remains as the fallback for prompts the rewrite misses. `ANTIGRAVITY_INLINE_SYSTEM=1` still forces the folded shape, `0` still keeps it native.
 
 - **Wire parity with agy 1.5.19 (partial):** The reported CLI version and build CL move to the released 1.5.19 values, `labels` now carry `cascade_id`, `root_cascade_id`, and `trajectory_source: CORTEX_TRAJECTORY_SOURCE_CLI`, and `generationConfig` omits `temperature`, which agy never sends.
 - **Tool declarations and calls use the CLI's names:** Tools are declared in the protobuf `parameters` field for every model, with upper-case proto type names, instead of `parametersJsonSchema` for Gemini and the legacy field for Claude and GPT-OSS. `read`, `write`, `edit`, and `bash` travel as `read_file`, `write_file`, `edit_file`, and `run_command`, and a returned call is mapped back to the Pi tool that runs it.

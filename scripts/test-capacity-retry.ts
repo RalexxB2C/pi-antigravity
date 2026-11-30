@@ -111,12 +111,14 @@ try {
   }) as typeof fetch;
   const folded = await streamAntigravity(model, { systemPrompt: prompt, messages: [] }, options).result();
   assert.equal(folded.stopReason, "stop", folded.errorMessage);
-  // An oversized prompt folds before the first request, so the ladder never runs.
-  assert.equal(requests.length, 1, "an oversized prompt folds up front");
-  assert.equal(requests[0]?.request.systemInstruction, undefined);
-  assert.deepEqual(requests[0]?.request.contents, [{ role: "user", parts: [{ text: prompt }] }]);
+  // Placement is native at any size, so the generic 429 is what folds the prompt:
+  // the endpoint is retried once, then the fold-and-replay runs.
+  assert.ok(requests[0]?.request.systemInstruction, "a large prompt starts wire-native");
+  assert.equal(requests.length, 3, "compatibility-tier retry, then one fold-and-replay");
+  assert.equal(requests.at(-1)?.request.systemInstruction, undefined, "the replay folds the prompt");
+  assert.deepEqual(requests.at(-1)?.request.contents, [{ role: "user", parts: [{ text: prompt }] }]);
 
-  // A prompt inside the consumer cap starts native; the 429 replay then folds it.
+  // A prompt inside the old consumer cap behaved the same way.
   requests.length = 0;
   const shortPrompt = "Follow these project instructions.";
   const replayed = await streamAntigravity(

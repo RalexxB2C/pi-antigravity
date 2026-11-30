@@ -204,6 +204,29 @@ async function main() {
   );
   assert(upstreamCancelled, "a failed stream must cancel its reader");
 
+  // A safety block produces no content, so the failure has to name its cause.
+  const blocked = sse({
+    response: {
+      candidates: [{ content: { parts: [] }, finishReason: "SAFETY" }],
+      usageMetadata: { promptTokenCount: 10, totalTokenCount: 10 },
+    },
+  });
+  const blockedRun = await run([blocked]);
+  assert(
+    blockedRun.output.stopReason === "error",
+    `safety block stopReason ${blockedRun.output.stopReason}`,
+  );
+  assert(blockedRun.output.rawStopReason === "SAFETY", "rawStopReason keeps the wire reason");
+  assert(
+    /SAFETY/.test(blockedRun.output.errorMessage ?? ""),
+    `safety block names the finish reason, got ${JSON.stringify(blockedRun.output.errorMessage)}`,
+  );
+  assert(
+    (await run([sse({ response: { candidates: [{ content: { parts: [] }, finishReason: "OTHER" }] } })]))
+      .output.errorMessage?.includes("finishReason=OTHER") === true,
+    "an unrecognised finish reason is reported verbatim",
+  );
+
   console.log(`stream SSE: ${sizes.length} chunk-boundary cases passed`);
 }
 

@@ -1067,18 +1067,18 @@ export function isInlineSystemEnabled(): boolean {
   return inlineSystemPreference() === "on";
 }
 
-/** Consumer endpoints reject a `systemInstruction` this long with a bogus 429. */
-const INLINE_SYSTEM_CHAR_CAP = 126;
-
 /**
- * Whether the assembled system parts must travel inside `contents`: forced by
- * `ANTIGRAVITY_INLINE_SYSTEM`, and automatic once the parts exceed the consumer cap.
+ * Whether the assembled system parts must travel inside `contents`. Only
+ * `ANTIGRAVITY_INLINE_SYSTEM` forces that shape; length is not a trigger.
+ *
+ * Measured against the consumer endpoint (scripts/probe-system-prompt.ts): a
+ * 40 000-character native `systemInstruction` answers 200, while the 126-character
+ * Pi identity sentence answers 429. The cap this function used to apply came from
+ * the false premise that size caused the bogus 429; `sanitizeSystemPrompt` handles
+ * the real trigger, and the replay in `streamResponse` covers prompts it misses.
  */
-export function shouldInlineSystem(parts: { text: string }[]): boolean {
-  const preference = inlineSystemPreference();
-  if (preference === "off") return false;
-  if (preference === "on") return true;
-  return parts.reduce((total, part) => total + part.text.length, 0) > INLINE_SYSTEM_CHAR_CAP;
+export function shouldInlineSystem(): boolean {
+  return inlineSystemPreference() === "on";
 }
 
 /**
@@ -1160,7 +1160,7 @@ export function buildRequest(
   }
 
   const request: GeminiRequestBody = { contents };
-  if (systemPromptAsUser || shouldInlineSystem(systemParts)) {
+  if (systemPromptAsUser || shouldInlineSystem()) {
     inlineSystemInstruction(contents, systemParts, injectedPlaceholderTurn);
   } else {
     request.systemInstruction = {
@@ -1251,6 +1251,28 @@ export function mapStopReason(reason: string | undefined): StopReason {
   if (reason === "STOP") return StopReason.Stop;
   if (reason === "MAX_TOKENS") return StopReason.Length;
   return reason ? StopReason.Error : StopReason.Stop;
+}
+
+/** Finish reasons that mean the endpoint refused to generate content at all. */
+const BLOCKED_FINISH_REASONS = new Set([
+  "SAFETY",
+  "RECITATION",
+  "BLOCKLIST",
+  "PROHIBITED_CONTENT",
+  "SPII",
+  "IMAGE_SAFETY",
+]);
+
+/**
+ * A finish reason Pi has no stop cause for would otherwise surface as an empty
+ * `error` stream with no explanation, so name the reason the endpoint returned.
+ * Exported for unit tests.
+ */
+export function blockedResponseMessage(reason: string): string {
+  if (BLOCKED_FINISH_REASONS.has(reason)) {
+    return `antigravity: the model blocked this response (finishReason=${reason})`;
+  }
+  return `antigravity: the stream ended without content (finishReason=${reason})`;
 }
 
 /**
@@ -1817,6 +1839,9 @@ export async function streamResponse(
       output.stopReason = blocks.some((b) => b.type === "toolCall")
         ? StopReason.ToolUse
         : mapStopReason(candidate.finishReason);
+      if (output.stopReason === StopReason.Error && blocks.length === 0) {
+        output.errorMessage = output.errorMessage || blockedResponseMessage(candidate.finishReason);
+      }
     }
 
     if (responseData.usageMetadata) {

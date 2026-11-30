@@ -11,9 +11,10 @@ import type { GeminiContent } from "../src/types/types.ts";
 
 /**
  * `ANTIGRAVITY_INLINE_SYSTEM` folds the system prompt into the first user turn and omits
- * `systemInstruction`. Some consumer endpoints answer a `systemInstruction` exceeding 126
- * characters (single part or split across parts) with a bogus 429 RESOURCE_EXHAUSTED; the
- * same text inside `contents` is accepted at any length.
+ * `systemInstruction`. Placement is opt-in: the consumer endpoint accepts a native
+ * `systemInstruction` of any tested length (40 000 characters answered 200), so only an
+ * explicit opt-in folds. The bogus 429 is triggered by the Pi identity sentence, which
+ * `sanitizeSystemPrompt` neutralizes in both shapes.
  */
 
 const model = {
@@ -86,7 +87,7 @@ try {
   for (const auto of ["", "  ", "no", "2", "auto"]) {
     process.env.ANTIGRAVITY_INLINE_SYSTEM = auto;
     assert.equal(isInlineSystemEnabled(), false, `"${auto}" does not force inline`);
-    assert.equal(inlineSystemPreference(), "auto", `"${auto}" leaves the decision to the cap`);
+    assert.equal(inlineSystemPreference(), "auto", `"${auto}" leaves placement native`);
   }
 
   // Legacy prefix: NOAGY_INLINE_SYSTEM behaves like the ANTIGRAVITY_ form.
@@ -106,10 +107,9 @@ try {
   process.env.NOAGY_PROMPT_GUARD = "off";
   assert.equal(inlineSystemPreference(), "off", "NOAGY_PROMPT_GUARD=off disables folding");
 
-  // --- default path is untouched for short prompts ----------------------------
+  // --- default path stays native for prompts of every size --------------------
 
   clearInlineSystemEnv();
-  assert.ok(SYSTEM_TEXT.length <= 126, "fixture stays under the cap");
   const defaultReq = buildRequest(model, contextWithUserTurn(), "test-project", {}, "gemini-3.8-flash");
   assert.ok(defaultReq.request.systemInstruction, "short prompt keeps systemInstruction");
   assert.deepEqual(
@@ -125,8 +125,10 @@ try {
     "default does not duplicate the prompt into contents",
   );
 
-  // --- cap measurement (single part & combined multi-part total) --------------
+  // --- prompt size is not a trigger -------------------------------------------
 
+  // Measured against the consumer endpoint: a 40 000-character native
+  // systemInstruction answers 200, so only the identity sentence can fold.
   const longSystem = "You are a coding assistant. ".repeat(80); // ~2240 chars
   const longContext = {
     messages: [
@@ -135,37 +137,19 @@ try {
     ],
   } as unknown as Context; // SAFETY: test double; the code under test reads only the fields set here.
   clearInlineSystemEnv();
-  assert.equal(isInlineSystemEnabled(), false, "auto-fold does not need the env var");
-  assert.equal(shouldInlineSystem([{ text: longSystem }]), true, "long prompt auto-folds");
-  assert.equal(shouldInlineSystem([{ text: "x".repeat(126) }]), false, "126 chars stays native");
-  assert.equal(shouldInlineSystem([{ text: "x".repeat(127) }]), true, "127 chars folds");
+  assert.equal(isInlineSystemEnabled(), false, "inline placement is opt-in");
+  assert.equal(shouldInlineSystem(), false, "length alone never folds the prompt");
+  const longNative = buildRequest(model, longContext, "test-project", {}, "gemini-3.8-flash");
   assert.equal(
-    shouldInlineSystem([{ text: "x".repeat(80) }, { text: "y".repeat(80) }]),
-    true,
-    "multiple shorter parts summing above 126 chars also fold",
-  );
-  const longInline = buildRequest(model, longContext, "test-project", {}, "gemini-3.8-flash");
-  assert.equal(
-    "systemInstruction" in longInline.request,
-    false,
-    "long prompt: systemInstruction omitted without opt-in",
-  );
-  const longFirstPart = longInline.request.contents[0]?.parts[0];
-  assert.ok(longFirstPart && "text" in longFirstPart, "long prompt occupies a text part");
-  assert.equal(
-    "text" in longFirstPart ? longFirstPart.text.length : 0,
-    longSystem.length,
-    "long prompt survives intact in contents",
+    longNative.request.systemInstruction?.parts[0]?.text,
+    longSystem,
+    "long prompt stays wire-native in systemInstruction",
   );
 
-  // Explicit native override wins over the length check, for every disable spelling.
+  // Explicit native override produces the same shape, for every disable spelling.
   for (const off of ["0", "false", "off"]) {
     process.env.ANTIGRAVITY_INLINE_SYSTEM = off;
-    assert.equal(
-      shouldInlineSystem([{ text: longSystem }]),
-      false,
-      `"${off}" keeps native placement for an oversized prompt`,
-    );
+    assert.equal(shouldInlineSystem(), false, `"${off}" stays native`);
     const nativeLong = buildRequest(model, longContext, "test-project", {}, "gemini-3.8-flash");
     assert.ok(
       nativeLong.request.systemInstruction,
@@ -179,17 +163,12 @@ try {
   }
   clearInlineSystemEnv();
 
-  // Every part is measured: a long skill block appended after a short prompt must also fold.
+  // A trailing Skill block does not move the prompt either.
   const longSkill = `<skill name="big">${"detail ".repeat(50)}</skill>`;
   assert.equal(
-    shouldInlineSystem([{ text: SYSTEM_TEXT }, { text: longSkill }]),
-    true,
-    "oversized trailing skill block triggers folding",
-  );
-  assert.equal(
-    shouldInlineSystem([{ text: SYSTEM_TEXT }, { text: "short skill" }]),
+    shouldInlineSystem(),
     false,
-    "short trailing parts within total cap do not force folding",
+    "an oversized trailing skill block does not fold the prompt without opt-in",
   );
 
   // --- forced inline path -----------------------------------------------------
@@ -263,7 +242,9 @@ try {
   );
 
   // End-to-end: buildRequest only drops the placeholder it injected itself.
+  // Placement is opt-in now, so force the folded shape to reach that code path.
   clearInlineSystemEnv();
+  process.env.ANTIGRAVITY_INLINE_SYSTEM = "1";
   const longSystemOnly = "You are a coding assistant. ".repeat(80);
   const systemOnlyLong = buildRequest(
     model,
@@ -300,6 +281,7 @@ try {
     2,
     "user text identical to the placeholder text is preserved alongside the prompt",
   );
+  clearInlineSystemEnv();
 
   turns = [{ role: "model", parts: [{ text: "m" }] }];
   inlineSystemInstruction(turns, [{ text: "SYS" }]);
