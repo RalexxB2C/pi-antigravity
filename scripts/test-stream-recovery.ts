@@ -1,10 +1,18 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { clearCapacityRouteCache, streamAntigravity } from "../src/stream/stream.js";
 import { ANTIGRAVITY_MODELS } from "../src/models/index.js";
 
 const savedFetch = globalThis.fetch;
 const savedPrewarm = process.env.ANTIGRAVITY_NO_PREWARM;
+const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
+const isolatedHome = mkdtempSync(join(tmpdir(), "antigravity-recovery-test-"));
+// accounts.ts prefers PI_CODING_AGENT_DIR over HOME. Without isolation the real
+// account store leaks in and a suspended login fails over to another real login.
+process.env.PI_CODING_AGENT_DIR = isolatedHome;
 process.env.ANTIGRAVITY_NO_PREWARM = "1";
 const bodies: any[] = [];
 const model = { ...ANTIGRAVITY_MODELS[0], api: "antigravity", provider: "antigravity" } as Model<Api>;
@@ -116,8 +124,12 @@ try {
   assert.match(exhausted.errorMessage ?? "", /could not be parsed/);
 } finally {
   globalThis.fetch = savedFetch;
+  clearCapacityRouteCache();
   if (savedPrewarm === undefined) delete process.env.ANTIGRAVITY_NO_PREWARM;
   else process.env.ANTIGRAVITY_NO_PREWARM = savedPrewarm;
+  if (savedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
+  rmSync(isolatedHome, { recursive: true, force: true });
 }
 console.log(
   "stream recovery: endpoint fallback, fresh identity, transport errors, cancellation and malformed-call retries passed",

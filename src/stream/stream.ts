@@ -2358,7 +2358,12 @@ export function streamAntigravity(
             }
           }
           const friendly = friendlyAntigravityError(response?.status, lastText);
-          if (response?.status === 429 && /Quota reached\./i.test(friendly)) {
+          // A quota wall and a suspended login are both account-scoped: the next
+          // stored login may still serve this request, so switch before failing.
+          const accountWall =
+            isTermsSuspension(response?.status, lastText) ||
+            (response?.status === 429 && /Quota reached\./i.test(friendly));
+          if (accountWall) {
             const next = await failoverToNextAccount(triedAccessTokens);
             if (next) {
               triedAccessTokens.add(next.token);

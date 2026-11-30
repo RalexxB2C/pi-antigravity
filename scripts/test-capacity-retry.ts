@@ -253,6 +253,54 @@ try {
   assert.match(quotaWall.errorMessage ?? "", /Quota reached/);
   assert.ok(quotaCalls <= 2, `a quota wall is not retried across the ladder (calls=${quotaCalls})`);
 
+  // A suspended login is account-scoped: agy reports TOS_VIOLATION as a
+  // non-retryable body for one Google account while another login still works.
+  // With no other login stored the turn fails once, with the appeal message.
+  clearCapacityRouteCache();
+  const TOS_403 = JSON.stringify({
+    error: {
+      code: 403,
+      status: "PERMISSION_DENIED",
+      message:
+        "This account has been disabled for violation of terms of service. To appeal, visit https://support.example/appeal",
+      details: [{ reason: "TOS_VIOLATION" }],
+    },
+  });
+  let tosCalls = 0;
+  globalThis.fetch = (async () => {
+    tosCalls++;
+    return new Response(TOS_403, { status: 403, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  const suspended = await streamAntigravity(model, { messages: [] }, options).result();
+  assert.equal(suspended.stopReason, "error");
+  assert.match(suspended.errorMessage ?? "", /Terms of Service/i);
+  assert.equal(tosCalls, 1, "a suspended login with no other stored account is not retried");
+
+  const { rememberAccount } = await import("../src/auth/accounts.ts");
+  rememberAccount({
+    email: "rescue@example.com",
+    access: "access-rescue",
+    refresh: "refresh-rescue",
+    expires: Date.now() + 10 * 60_000,
+    projectId: "rescue-project",
+  });
+  clearCapacityRouteCache();
+  const tokensSeen: string[] = [];
+  globalThis.fetch = (async (_url, init) => {
+    const auth = new Headers(init?.headers as HeadersInit).get("authorization") ?? "";
+    tokensSeen.push(auth);
+    return auth.includes("access-rescue")
+      ? new Response(OK_STREAM)
+      : new Response(TOS_403, { status: 403, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  const rescued = await streamAntigravity(model, { messages: [] }, options).result();
+  assert.equal(rescued.stopReason, "stop", rescued.errorMessage);
+  assert.ok(tokensSeen.length >= 2, `expected a switch to the stored login (calls=${tokensSeen.length})`);
+  assert.ok(
+    tokensSeen.at(-1)?.includes("access-rescue"),
+    "the retry did not use the other stored login",
+  );
+
   assert.equal(isGenericResourceExhausted("Resource has been exhausted (e.g. check quota)."), true);
 } finally {
   restoreEnv();
