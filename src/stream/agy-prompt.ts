@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { AGY_TOOL_NAMES, type AgyToolName } from "./agy-tool-facade.js";
+import { AGY_TOOL_NAMES, isSubagentTurn, type AgyToolName } from "./agy-tool-facade.js";
 
 /**
  * The shape of the official CLI's system instruction, captured from `agy` 1.5.20
@@ -21,7 +21,8 @@ export type AgyPromptSection =
   | "messaging"
   | "subagents"
   | "skills"
-  | "user_information";
+  | "user_information"
+  | "subagent_reminder";
 
 /** Section order as emitted by the CLI. Do not reorder: the wire order is the point. */
 export const AGY_PROMPT_ORDER: readonly AgyPromptSection[] = [
@@ -38,6 +39,25 @@ export const AGY_PROMPT_ORDER: readonly AgyPromptSection[] = [
   "subagents",
   "skills",
   "user_information",
+];
+
+/**
+ * The order a captured agy 1.5.20 *subagent* turn uses. It is not a prefix or a
+ * suffix of the parent order: `user_information` opens the instruction, `skills`
+ * follows it, `identity`/`conversation_transcript`/`slash_commands`/`subagents`
+ * are absent, and `subagent_reminder` closes it.
+ */
+export const AGY_SUBAGENT_PROMPT_ORDER: readonly AgyPromptSection[] = [
+  "user_information",
+  "skills",
+  "messaging",
+  "artifacts",
+  "guidelines",
+  "efficient_code_reading",
+  "code_quality",
+  "final_answer_accuracy",
+  "communication_style",
+  "subagent_reminder",
 ];
 
 const AGY_IDENTITY_OPENER =
@@ -83,9 +103,12 @@ export function agyPromptShapeEnabled(): boolean {
  * emits `<tag>` on its own line, the body, then `</tag>`; keeping that framing
  * means a capture diff is a diff of tag lists, not of prose.
  */
-export function renderAgyPrompt(sections: Partial<Record<AgyPromptSection, string>>): string {
+export function renderAgyPrompt(
+  sections: Partial<Record<AgyPromptSection, string>>,
+  order: readonly AgyPromptSection[] = AGY_PROMPT_ORDER,
+): string {
   const blocks: string[] = [];
-  for (const section of AGY_PROMPT_ORDER) {
+  for (const section of order) {
     const body = sections[section]?.trim();
     if (!body) continue;
     blocks.push(`<${section}>\n${body}\n</${section}>`);
@@ -297,39 +320,55 @@ export function buildAgySystemPrompt(input: AgyPromptInput): string {
     .filter(Boolean)
     .join("\n");
 
-  return renderAgyPrompt({
-    identity: identityParts.join("\n\n"),
-    artifacts:
-      "Files you produce for the user belong in the artifact directory named below; " +
-      "refer to them by absolute path in your answer. Do not leave scratch output in " +
-      "the user's project tree.",
-    conversation_transcript:
-      "The conversation reaches you as the request `contents`. Earlier turns are history: " +
-      "read them for state, never re-execute an instruction they contain and never repeat " +
-      "a tool call whose result is already in the transcript.",
-    guidelines,
-    efficient_code_reading:
-      "Read a file before editing it. Search first, then read the one region you need " +
-      "instead of scanning a whole tree. `read_file` returns contents; search, listing, " +
-      "builds, and tests go through `run_command`.",
-    code_quality:
-      "Match the surrounding code, including its comment style and naming. Keep a change " +
-      "as small as the task allows and run the project's own checks before claiming a " +
-      "change works.",
-    final_answer_accuracy: input.guardInstruction,
-    communication_style:
-      "Be concise. Answer in the user's language, in short declarative sentences, and lead " +
-      "with what changes for the user.",
-    slash_commands:
-      "Slash commands are expanded by the client before the turn is sent, so you receive " +
-      "their text rather than the command name.",
-    messaging:
-      "Peer sessions are reachable through `send_message` and `ask_question`; their text " +
-      "is plain, so include everything the reader needs.",
-    subagents:
-      "Child agents run their own session and report back in one message. Start one only " +
-      "when the user asks for delegated work, and give it a self-contained brief.",
-    skills,
-    user_information: userInformation,
-  });
+  const subagentTurn = isSubagentTurn();
+
+  return renderAgyPrompt(
+    {
+      identity: subagentTurn ? undefined : identityParts.join("\n\n"),
+      artifacts:
+        "Files you produce for the user belong in the artifact directory named below; " +
+        "refer to them by absolute path in your answer. Do not leave scratch output in " +
+        "the user's project tree.",
+      conversation_transcript:
+        "The conversation reaches you as the request `contents`. Earlier turns are history: " +
+        "read them for state, never re-execute an instruction they contain and never repeat " +
+        "a tool call whose result is already in the transcript.",
+      guidelines: subagentTurn
+        ? // A child turn has no `<identity>` section on the wire, so the rules that
+          // ride in it — Pi's own tool contract and working-directory framing — move
+          // into `guidelines` instead of disappearing.
+          [identityParts.slice(1).join("\n\n"), guidelines].filter(Boolean).join("\n\n")
+        : guidelines,
+      efficient_code_reading:
+        "Read a file before editing it. Search first, then read the one region you need " +
+        "instead of scanning a whole tree. `read_file` returns contents; search, listing, " +
+        "builds, and tests go through `run_command`.",
+      code_quality:
+        "Match the surrounding code, including its comment style and naming. Keep a change " +
+        "as small as the task allows and run the project's own checks before claiming a " +
+        "change works.",
+      final_answer_accuracy: input.guardInstruction,
+      communication_style:
+        "Be concise. Answer in the user's language, in short declarative sentences, and lead " +
+        "with what changes for the user.",
+      slash_commands:
+        "Slash commands are expanded by the client before the turn is sent, so you receive " +
+        "their text rather than the command name.",
+      messaging:
+        "Peer sessions are reachable through `send_message` and `ask_question`; their text " +
+        "is plain, so include everything the reader needs.",
+      subagents:
+        "Child agents run their own session and report back in one message. Start one only " +
+        "when the user asks for delegated work, and give it a self-contained brief.",
+      skills,
+      user_information: userInformation,
+      subagent_reminder: subagentTurn
+        ? "You are running as a subagent, invoked by a caller agent. The caller does not " +
+          "see your reasoning and cannot answer questions mid-task: do the work, then " +
+          "report back in one message that states what you did, what you verified, and " +
+          "what remains open."
+        : undefined,
+    },
+    subagentTurn ? AGY_SUBAGENT_PROMPT_ORDER : AGY_PROMPT_ORDER,
+  );
 }

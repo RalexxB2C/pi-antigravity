@@ -7,12 +7,13 @@ import assert from "node:assert/strict";
 import type { Api, Context, Model } from "@earendil-works/pi-ai";
 import {
   AGY_PROMPT_ORDER,
+  AGY_SUBAGENT_PROMPT_ORDER,
   agyPromptShapeEnabled,
   buildAgySystemPrompt,
   renderAgyPrompt,
   splitPromptBlocks,
 } from "../src/stream/agy-prompt.js";
-import { ANTIGRAVITY_NO_PREAMBLE_INSTRUCTION, buildRequest } from "../src/stream/stream.js";
+import { ANTIGRAVITY_NO_PREAMBLE_INSTRUCTION, buildRequest, convertTools } from "../src/stream/stream.js";
 
 const INPUT = {
   systemPromptText: [
@@ -228,6 +229,52 @@ function testRequestIntegration(): void {
   });
 }
 
+/**
+ * A child process carries `PI_SUBAGENT_CHILD=1`. The capture of an agy 1.5.20
+ * subagent turn shows a different section list in a different order and a shorter
+ * tool namespace, so the child profile is asserted against that capture rather than
+ * against the parent's shape.
+ */
+function withSubagentEnv<T>(body: () => T): T {
+  const saved = process.env.PI_SUBAGENT_CHILD;
+  process.env.PI_SUBAGENT_CHILD = "1";
+  try {
+    return body();
+  } finally {
+    if (saved === undefined) delete process.env.PI_SUBAGENT_CHILD;
+    else process.env.PI_SUBAGENT_CHILD = saved;
+  }
+}
+
+function testSubagentPromptShape(): void {
+  const prompt = withSubagentEnv(() => buildAgySystemPrompt(INPUT));
+  assert.deepEqual(tags(prompt), [...AGY_SUBAGENT_PROMPT_ORDER]);
+  assert.equal(tags(prompt)[0], "user_information", "a child turn opens with user_information");
+  assert.equal(tags(prompt)[tags(prompt).length - 1], "subagent_reminder", "and closes with the reminder");
+  assert.ok(!prompt.includes("<identity>"), "a child turn carries no identity section");
+  assert.ok(
+    prompt.includes("Use read to open a file"),
+    "Pi's tool contract must survive the move into <guidelines>",
+  );
+  assert.ok(prompt.includes("App Data Directory: /home/user/.pi/agent"));
+  const reminder = prompt.indexOf("invoked by a caller agent");
+  assert.ok(reminder > prompt.indexOf("<subagent_reminder>"), "the reminder must be a real body");
+}
+
+function testSubagentDeclarations(): void {
+  const declarations = withSubagentEnv(() =>
+    convertTools([{ name: "read", description: "r", parameters: {} } as never]),
+  );
+  const names = declarations?.[0]?.functionDeclarations.map((declaration) => declaration.name) ?? [];
+  assert.deepEqual(names, [
+    "send_message",
+    "read_file",
+    "search_web",
+    "schedule",
+    "manage_task",
+  ]);
+}
+
 testOrderAndShape();
 testForbiddenIdentifiers();
 testGuardPlacement();
@@ -238,6 +285,8 @@ testPathsAndNestedCatalogue();
 testBlockSplitKeepsAttributes();
 testEscapeHatch();
 testRequestIntegration();
+testSubagentPromptShape();
+testSubagentDeclarations();
 
 const sample = buildAgySystemPrompt(INPUT);
 console.log(`agy-prompt: ${tags(sample).length} sections, ${sample.length} chars`);

@@ -37,6 +37,30 @@ export const AGY_TOOL_NAMES = [
 
 export type AgyToolName = (typeof AGY_TOOL_NAMES)[number];
 
+/**
+ * The names a captured agy 1.5.20 *subagent* turn declares, in wire order. It is a
+ * different, shorter list than the parent's: no `write_file`, no `run_command`, no
+ * workflow names, plus `generate_image`, which the parent never declares. Filtering
+ * to it is what makes a child turn look like a child turn on the wire.
+ */
+export const AGY_SUBAGENT_TOOL_NAMES = [
+  "send_message",
+  "read_file",
+  "search_web",
+  "schedule",
+  "generate_image",
+  "manage_task",
+] as const;
+
+/**
+ * Whether this process is a Pi subagent child. Pi's `pi-subagents` extension marks
+ * every child with `PI_SUBAGENT_CHILD=1`, so one environment read decides both the
+ * prompt shape and the declared tool namespace.
+ */
+export function isSubagentTurn(): boolean {
+  return process.env.PI_SUBAGENT_CHILD === "1";
+}
+
 /** The generic carrier agy uses for MCP, reused here for every other Pi tool. */
 export const CALL_MCP_TOOL = "call_mcp_tool" as const;
 
