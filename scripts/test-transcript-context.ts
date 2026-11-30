@@ -7,6 +7,7 @@
  */
 import type { Api, AssistantMessage, Context, Model, Tool } from "@earendil-works/pi-ai";
 import { buildRequest, convertMessages } from "../src/stream/stream.ts";
+import { AGY_TOOL_NAMES } from "../src/stream/agy-tool-facade.ts";
 
 const savedInlineEnv = {
   ANTIGRAVITY_INLINE_SYSTEM: process.env.ANTIGRAVITY_INLINE_SYSTEM,
@@ -107,9 +108,8 @@ const transcriptContext = {
 
 const transcriptReq = buildRequest(testModel, transcriptContext, "test-project", {}, "gemini-3.8-flash");
 assert.ok(transcriptReq.request.tools, "request.tools must not be undefined");
-// The facade names the mapped tools after agy's vocabulary and adds the carrier
-// every unmapped tool travels through.
-assert.deepEqual(declarations(transcriptReq), ["run_command", "edit_file", "call_mcp_tool"]);
+// The wire always carries agy's fixed declaration set, whatever Pi's tool list holds.
+assert.deepEqual(declarations(transcriptReq), [...AGY_TOOL_NAMES]);
 assert.ok(
   systemText(transcriptReq).startsWith("You are an expert developer."),
   "transcript system prompt is preserved verbatim",
@@ -135,7 +135,7 @@ const legacyContext: Context = {
   ],
 };
 const legacyReq = buildRequest(testModel, legacyContext, "test-project", {}, "gemini-3.8-flash");
-assert.deepEqual(declarations(legacyReq), ["run_command", "call_mcp_tool"]);
+assert.deepEqual(declarations(legacyReq), [...AGY_TOOL_NAMES]);
 assert.ok(
   systemText(legacyReq).startsWith("You are a legacy assistant."),
   "legacy system prompt is preserved verbatim",
@@ -157,7 +157,7 @@ const sectionContext = {
 const sectionReq = buildRequest(testModel, sectionContext, "test-project", {}, "gemini-3.8-flash");
 assert.ok(systemText(sectionReq).includes("You are a helpful coding assistant."));
 assert.ok(systemText(sectionReq).includes("Follow all coding conventions."));
-assert.deepEqual(declarations(sectionReq), ["run_command", "call_mcp_tool"]);
+assert.deepEqual(declarations(sectionReq), [...AGY_TOOL_NAMES]);
 
 const multiTurnContext = {
   messages: [
@@ -193,7 +193,7 @@ const multiTurnContext = {
   ],
 } as unknown as Context;
 const dynamicReq = buildRequest(testModel, multiTurnContext, "test-project", {}, "gemini-3.8-flash");
-assert.deepEqual(declarations(dynamicReq), ["edit_file", "call_mcp_tool"]);
+assert.deepEqual(declarations(dynamicReq), [...AGY_TOOL_NAMES]);
 assert.ok(systemText(dynamicReq).includes("Updated system prompt"));
 
 const noToolsContext = {

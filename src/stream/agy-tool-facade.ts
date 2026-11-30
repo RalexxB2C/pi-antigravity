@@ -6,15 +6,14 @@
  * tool names (`grep`, `glob`, `wiki_search`, …) therefore hands the endpoint a
  * namespace no agy build has ever sent.
  *
- * Only names with a real handler are declared, and every name sent is taken from
- * this list: `read_file`, `write_file`, `edit_file`, `run_command`, `search_web`
- * and `ask_question` forward to the Pi tool of the same purpose, and
- * `call_mcp_tool` carries every other Pi or MCP tool so nothing becomes
- * unreachable. The remaining names have no Pi equivalent yet (`manage_task`,
- * `update_steps`, `send_message`, `schedule`, `invoke_subagent`,
- * `define_subagent`, `manage_subagents`, `run_workflow`, `swarm`,
- * `list_resources`, `read_resource`), so they stay undeclared rather than being
- * declared and failing.
+ * The declarations themselves are copied verbatim into
+ * `agy-tool-declarations.ts`. This module maps between that namespace and Pi's
+ * tools in both directions: an incoming `functionCall` is translated to the Pi
+ * tool plus arguments it means, and a Pi call that must be rendered back onto the
+ * wire is translated to the agy name plus PascalCase arguments.
+ *
+ * Pi tools without an agy counterpart, and multi-edit calls that agy's
+ * `edit_file` cannot express, travel through `call_mcp_tool`.
  */
 export const AGY_TOOL_NAMES = [
   "read_file",
@@ -70,11 +69,18 @@ export function agyNameFor(piName: string): string {
   return AGY_BY_PI.get(piName) ?? CALL_MCP_TOOL;
 }
 
-/** Build the outgoing call part name and args for a Pi tool the model already chose. */
+/**
+ * Build the outgoing call part name and args for a Pi tool the model already
+ * chose. Arguments are rewritten into the agy declaration's shape so a replayed
+ * history looks like a CLI transcript rather than a Pi one.
+ */
 export function toAgyCall(name: string, args: unknown): { name: string; args: unknown } {
   if (!isToolFacadeEnabled()) return { name, args };
   const agyName = AGY_BY_PI.get(name);
-  if (agyName) return { name: agyName, args };
+  if (agyName && isRecord(args)) {
+    const converted = TO_AGY_ARGS[agyName]?.(args);
+    if (converted) return { name: agyName, args: converted };
+  }
   return {
     name: CALL_MCP_TOOL,
     args: { ServerName: PI_TOOL_SERVER, ToolName: name, Arguments: args ?? {} },
@@ -95,10 +101,76 @@ export function toPiCall(name: string, args: unknown): { name: string; args: unk
   }
   const piName = PI_BY_AGY[name];
   if (!piName) return undefined;
-  return { name: piName, args };
+  if (!isRecord(args)) return { name: piName, args };
+  const converted = TO_PI_ARGS[name]?.(args);
+  return { name: piName, args: converted ?? args };
 }
 
-/** `call_mcp_tool` declaration: the only carrier agy adds on top of its native set. */
+/** agy arguments → Pi arguments, for the declarations Pi can serve. */
+const TO_PI_ARGS: Record<string, (args: Record<string, unknown>) => Record<string, unknown>> = {
+  read_file: (args) => {
+    const out: Record<string, unknown> = { path: asString(args.Path) };
+    const start = asNumber(args.StartLine);
+    const end = asNumber(args.EndLine);
+    if (start !== undefined) out.offset = start;
+    if (start !== undefined && end !== undefined && end >= start) out.limit = end - start + 1;
+    return out;
+  },
+  write_file: (args) => ({
+    path: asString(args.Path),
+    content: asString(args.Content),
+  }),
+  edit_file: (args) => ({
+    path: asString(args.Path),
+    edits: [{ oldText: asString(args.Target), newText: asString(args.Replacement) }],
+  }),
+  run_command: (args) => {
+    const out: Record<string, unknown> = { command: asString(args.CommandLine) };
+    const timeout = asNumber(args.NotificationTimeoutSeconds);
+    if (timeout !== undefined) out.timeout = timeout;
+    return out;
+  },
+  search_web: (args) => ({ query: asString(args.query) }),
+  ask_question: (args) => (Array.isArray(args.questions) ? { questions: args.questions } : args),
+};
+
+/** Pi arguments → agy arguments, for calls replayed onto the wire. */
+const TO_AGY_ARGS: Record<
+  string,
+  (args: Record<string, unknown>) => Record<string, unknown> | undefined
+> = {
+  read_file: (args) => {
+    const out: Record<string, unknown> = { Path: asString(args.path) };
+    const offset = asNumber(args.offset);
+    const limit = asNumber(args.limit);
+    if (offset !== undefined) out.StartLine = offset;
+    if (offset !== undefined && limit !== undefined) out.EndLine = offset + limit - 1;
+    return out;
+  },
+  write_file: (args) => ({ Path: asString(args.path), Content: asString(args.content) }),
+  edit_file: (args) => {
+    if (!Array.isArray(args.edits)) return undefined;
+    // agy's edit_file carries one replacement, so anything else keeps the carrier.
+    if (args.edits.length !== 1) return undefined;
+    const edit: unknown = args.edits[0];
+    if (!isRecord(edit)) return undefined;
+    return {
+      Path: asString(args.path),
+      Target: asString(edit.oldText),
+      Replacement: asString(edit.newText),
+    };
+  },
+  run_command: (args) => ({
+    CommandLine: asString(args.command),
+    toolSummary: "",
+    WaitMsBeforeAsync: 0,
+  }),
+  search_web: (args) => ({ query: asString(args.query) }),
+  ask_question: (args) =>
+    Array.isArray(args.questions) ? { questions: args.questions } : undefined,
+};
+
+/** `call_mcp_tool` declaration, kept for callers that build the carrier alone. */
 export function callMcpToolSchema(): Record<string, unknown> {
   return {
     type: "OBJECT",
@@ -115,6 +187,14 @@ export function callMcpToolSchema(): Record<string, unknown> {
     },
     required: ["ServerName", "ToolName"],
   };
+}
+
+function asString(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function asNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

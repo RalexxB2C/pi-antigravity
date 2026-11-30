@@ -217,6 +217,50 @@ export function antigravityRequestEnvelope(
   return {
     requestId: `agent/${agentId}/${Date.now()}/${trajectoryId}/${step}`,
     sessionId,
-    labels,
+    labels: sortObjectKeys(labels),
   };
+}
+
+/**
+ * agy encodes `labels` as a Go map, so its keys reach the wire in sorted order.
+ * Key order carries no meaning, but the body is compared byte for byte.
+ */
+export function sortObjectKeys<T extends Record<string, string>>(value: T): T {
+  const sorted: Record<string, string> = {};
+  for (const key of Object.keys(value).sort()) sorted[key] = value[key];
+  return sorted as T;
+}
+
+/** Field order of the CLI's `request` object, read from a captured CLI request. */
+const AGY_REQUEST_KEY_ORDER = [
+  "contents",
+  "systemInstruction",
+  "tools",
+  "labels",
+  "generationConfig",
+  "sessionId",
+] as const;
+
+/**
+ * Reorder request keys into the CLI's field order. A Go client emits the same
+ * order on every request, so a different order is a client fingerprint.
+ */
+export function orderRequestKeys<T extends object>(request: T): T {
+  const source = request as Record<string, unknown>;
+  const ordered: Record<string, unknown> = {};
+  for (const key of AGY_REQUEST_KEY_ORDER) {
+    if (source[key] !== undefined) ordered[key] = source[key];
+  }
+  for (const key of Object.keys(source)) {
+    if (!(key in ordered)) ordered[key] = source[key];
+  }
+  return ordered as T;
+}
+
+/**
+ * agy sends `sessionId` as a JSON number (int64). JSON.stringify would quote the
+ * digits, so the field is spliced back in unquoted after serialisation.
+ */
+export function unquoteSessionId(body: string): string {
+  return body.replace(/"sessionId":"(-?\d+)"/, '"sessionId":$1');
 }

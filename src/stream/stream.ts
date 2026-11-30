@@ -89,17 +89,19 @@ import { toAgyToolName, toPiToolName } from "./tool-names.js";
 import {
   CALL_MCP_TOOL,
   agyNameFor,
-  callMcpToolSchema,
   isToolFacadeEnabled,
   toAgyCall,
   toPiCall,
 } from "./agy-tool-facade.js";
+import { AGY_TOOL_DECLARATIONS } from "./agy-tool-declarations.js";
 import {
   antigravityEnv,
   antigravityRequestEnvelope,
   isRecord,
+  orderRequestKeys,
   resolveSessionTrajectory,
   sanitizeText,
+  unquoteSessionId,
 } from "../utils/util.js";
 import { isCreditsEnabled } from "../utils/credits.js";
 import { antigravityFetch, prewarmConnection } from "../utils/http.js";
@@ -986,6 +988,20 @@ export function convertTools(
 ): { functionDeclarations: GeminiFunctionDeclaration[] }[] | undefined {
   if (!tools?.length) return undefined;
 
+  if (isToolFacadeEnabled()) {
+    // agy sends one fixed declaration set, so Pi's tool list never reaches the wire.
+    setLastToolSchemaWarnings(undefined);
+    return [
+      {
+        functionDeclarations: AGY_TOOL_DECLARATIONS.map((declaration) => ({
+          name: declaration.name,
+          description: declaration.description,
+          parameters: declaration.parameters,
+        })),
+      },
+    ];
+  }
+
   const warnings: string[] = [];
   const functionDeclarations = tools.flatMap((tool) => {
     const declaredName = outgoingToolName(tool.name);
@@ -1010,15 +1026,6 @@ export function convertTools(
       },
     ];
   });
-
-  if (isToolFacadeEnabled()) {
-    functionDeclarations.push({
-      name: CALL_MCP_TOOL,
-      description:
-        "Call a lazy-loaded tool by name. Read the tool's schema file first when one is available.",
-      parameters: callMcpToolSchema(),
-    });
-  }
 
   setLastToolSchemaWarnings(warnings.length ? warnings : undefined);
   if (!functionDeclarations.length) return undefined;
@@ -1273,13 +1280,15 @@ export function buildRequest(
   request.sessionId = envelope.sessionId;
   request.labels = envelope.labels;
 
+  // Field order follows the CLI envelope: project, requestId, request, model,
+  // userAgent, requestType. The request object gets the CLI's own key order too.
   const generateRequest: AntigravityGenerateRequest = {
     project: projectId,
-    model: runtimeModel,
-    request,
-    requestType: AntigravityRequestType.Agent,
-    userAgent: AntigravityUserAgent.Antigravity,
     requestId: envelope.requestId,
+    request: orderRequestKeys(request),
+    model: runtimeModel,
+    userAgent: AntigravityUserAgent.Antigravity,
+    requestType: AntigravityRequestType.Agent,
   };
   if (isCreditsEnabled()) {
     generateRequest.enabledCreditTypes = ["GOOGLE_ONE_AI"];
@@ -2207,7 +2216,7 @@ export function streamAntigravity(
         }
         const rewritten = await opts.onPayload?.(payload, model);
         if (rewritten !== undefined) payload = rewritten;
-        const body = JSON.stringify(payload);
+        const body = unquoteSessionId(JSON.stringify(payload));
         const url = enterpriseTarget
           ? enterpriseStreamUrl(enterpriseTarget)
           : `${endpoint}/v1internal:streamGenerateContent?alt=sse`;

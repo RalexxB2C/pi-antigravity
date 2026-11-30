@@ -1,6 +1,7 @@
 /**
- * The agy tool facade: the declaration set stays inside agy's own namespace, and
- * every Pi tool stays reachable through `call_mcp_tool`.
+ * The agy tool facade: the wire carries the CLI's own 18 declarations verbatim,
+ * calls are translated both ways, and every Pi tool stays reachable through
+ * `call_mcp_tool`.
  */
 import assert from "node:assert/strict";
 import {
@@ -11,6 +12,7 @@ import {
   toAgyCall,
   toPiCall,
 } from "../src/stream/agy-tool-facade.js";
+import { AGY_TOOL_DECLARATIONS } from "../src/stream/agy-tool-declarations.js";
 import { convertTools } from "../src/stream/stream.js";
 
 const savedFacade = process.env.ANTIGRAVITY_TOOL_FACADE;
@@ -34,13 +36,15 @@ function declaredNames(tools: unknown[]): string[] {
 }
 
 testAgyNamespaceIsFixed();
-testDeclarationsStayInsideTheNamespace();
+testDeclarationsAreTheCliSet();
+testArgumentsTranslateToPi();
+testArgumentsTranslateToAgy();
 testEveryPiToolStaysReachable();
 testRoundTripThroughTheGenericCarrier();
 testFacadeCanBeTurnedOff();
 restoreEnv();
 
-console.log("agy tool facade: namespace, declarations, carrier round-trip, and opt-out passed");
+console.log("agy tool facade: fixed declarations, argument translation, and opt-out passed");
 
 function testAgyNamespaceIsFixed(): void {
   assert.equal(AGY_TOOL_NAMES.length, 18);
@@ -51,21 +55,65 @@ function testAgyNamespaceIsFixed(): void {
   assert.ok(isToolFacadeEnabled(), "the facade is on by default");
 }
 
-function testDeclarationsStayInsideTheNamespace(): void {
-  const names = declaredNames([
-    fakeTool("read"),
-    fakeTool("bash"),
-    fakeTool("grep"),
-    fakeTool("wiki_search"),
-  ]);
+function testDeclarationsAreTheCliSet(): void {
+  const names = declaredNames([fakeTool("read"), fakeTool("bash"), fakeTool("wiki_search")]);
 
-  assert.deepEqual(names, ["read_file", "run_command", CALL_MCP_TOOL]);
-  for (const name of names) {
-    assert.ok(
-      (AGY_TOOL_NAMES as readonly string[]).includes(name),
-      `${name} is a name agy declares`,
-    );
-  }
+  // Pi's own list never reaches the wire: the CLI set is sent verbatim.
+  assert.deepEqual(names, AGY_TOOL_NAMES);
+  assert.deepEqual(
+    AGY_TOOL_DECLARATIONS.map((declaration) => declaration.name),
+    AGY_TOOL_NAMES,
+  );
+  const readFile = AGY_TOOL_DECLARATIONS.find((declaration) => declaration.name === "read_file");
+  assert.ok(readFile, "read_file is declared");
+  // agy speaks PascalCase parameter names, not Pi's.
+  assert.ok("Path" in (readFile.parameters.properties as Record<string, unknown>));
+  assert.equal(readFile.parameters.type, "OBJECT");
+}
+
+function testArgumentsTranslateToPi(): void {
+  assert.deepEqual(toPiCall("read_file", { Path: "/tmp/x", StartLine: 10, EndLine: 20 }), {
+    name: "read",
+    args: { path: "/tmp/x", offset: 10, limit: 11 },
+  });
+  assert.deepEqual(toPiCall("edit_file", { Path: "/a", Target: "old", Replacement: "new" }), {
+    name: "edit",
+    args: { path: "/a", edits: [{ oldText: "old", newText: "new" }] },
+  });
+  assert.deepEqual(
+    toPiCall("run_command", { CommandLine: "ls", NotificationTimeoutSeconds: 30 }),
+    { name: "bash", args: { command: "ls", timeout: 30 } },
+  );
+  assert.deepEqual(toPiCall("write_file", { Path: "/a", Content: "hi" }), {
+    name: "write",
+    args: { path: "/a", content: "hi" },
+  });
+}
+
+function testArgumentsTranslateToAgy(): void {
+  assert.deepEqual(toAgyCall("read", { path: "/a", offset: 5, limit: 3 }), {
+    name: "read_file",
+    args: { Path: "/a", StartLine: 5, EndLine: 7 },
+  });
+  assert.deepEqual(toAgyCall("bash", { command: "ls" }), {
+    name: "run_command",
+    args: { CommandLine: "ls", toolSummary: "", WaitMsBeforeAsync: 0 },
+  });
+  assert.deepEqual(toAgyCall("edit", { path: "/a", edits: [{ oldText: "o", newText: "n" }] }), {
+    name: "edit_file",
+    args: { Path: "/a", Target: "o", Replacement: "n" },
+  });
+  // agy's edit_file holds one replacement, so a multi-edit call keeps the carrier.
+  assert.equal(
+    toAgyCall("edit", {
+      path: "/a",
+      edits: [
+        { oldText: "o", newText: "n" },
+        { oldText: "p", newText: "q" },
+      ],
+    }).name,
+    CALL_MCP_TOOL,
+  );
 }
 
 function testEveryPiToolStaysReachable(): void {
@@ -76,12 +124,6 @@ function testEveryPiToolStaysReachable(): void {
     ServerName: "pi",
     ToolName: "wiki_search",
     Arguments: { query: "wire shape" },
-  });
-
-  // A tool with an agy name travels as that name, args untouched.
-  assert.deepEqual(toAgyCall("bash", { command: "ls" }), {
-    name: "run_command",
-    args: { command: "ls" },
   });
   assert.equal(agyNameFor("grep"), CALL_MCP_TOOL);
 }
@@ -94,19 +136,13 @@ function testRoundTripThroughTheGenericCarrier(): void {
   });
   assert.deepEqual(incoming, { name: "grep", args: { pattern: "TODO" } });
 
-  assert.deepEqual(toPiCall("read_file", { path: "/tmp/x" }), {
-    name: "read",
-    args: { path: "/tmp/x" },
-  });
-  assert.deepEqual(toPiCall("search_web", { query: "q" }), {
-    name: "web_search",
-    args: { query: "q" },
-  });
-
   // Malformed carrier calls resolve to nothing so the caller falls back instead of
   // running a tool with no name.
   assert.equal(toPiCall(CALL_MCP_TOOL, { ServerName: "pi" }), undefined);
+  // An agy declaration with no Pi handler stays unresolved rather than running
+  // some other tool with the model's arguments.
   assert.equal(toPiCall("swarm", {}), undefined);
+  assert.equal(toPiCall("update_steps", { steps: [] }), undefined);
 }
 
 function testFacadeCanBeTurnedOff(): void {

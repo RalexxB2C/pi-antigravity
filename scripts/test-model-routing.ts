@@ -32,6 +32,7 @@ import {
   antigravityRequestEnvelope,
   clearSessionTrajectoryMap,
   toInt64SessionId,
+  unquoteSessionId,
 } from "../src/utils/util.js";
 
 function fail(message: string): never {
@@ -2505,6 +2506,37 @@ const stringNoneReq = buildRequest(
 assert.deepEqual(stringNoneReq.request.toolConfig, {
   functionCallingConfig: { mode: GeminiToolCallingMode.None },
 });
+
+// 9. Envelope parity with a captured CLI request: field order, sorted labels,
+// and a sessionId that reaches the wire as a number rather than a string.
+const parityReq = buildRequest(
+  flash37Model,
+  dummyToolsContext,
+  "test-proj",
+  {},
+  "gemini-3.7-flash-low",
+);
+assert.deepEqual(Object.keys(parityReq), [
+  "project",
+  "requestId",
+  "request",
+  "model",
+  "userAgent",
+  "requestType",
+]);
+assert.deepEqual(Object.keys(parityReq.request), [
+  "contents",
+  "systemInstruction",
+  "tools",
+  "labels",
+  "generationConfig",
+  "sessionId",
+]);
+const labelKeys = Object.keys(parityReq.request.labels ?? {});
+assert.deepEqual(labelKeys, [...labelKeys].sort(), "CLI labels reach the wire sorted");
+const parityBody = unquoteSessionId(JSON.stringify(parityReq));
+assert.ok(!parityBody.includes('"sessionId":"'), "sessionId must not be quoted");
+assert.match(parityBody, /"sessionId":-?\d+/);
 
 console.log(
   `model routing: ${routeCases.length} cases, tool schema, errors, project ids, token clamping, and message conversion passed`,
