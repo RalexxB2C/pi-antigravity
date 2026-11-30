@@ -198,13 +198,15 @@ is that a `functionCall` replayed without a valid `thoughtSignature` is rejected
 
 Three places where the next bug is most likely, each with a check that catches it.
 
-1. **`last_step_index` under parallel tool calls.**
-   `buildRequest` (`src/stream/stream.ts:1309-1310`) derives both values from
-   `contents.length`, but agy adds one step per extra `functionCall` part. Every turn
-   that issues two tools at once is off by one per extra call, and no test covers it.
-   _Check:_ build a request from two parallel tool results and assert
-   `labels.last_step_index` and the `requestId` step; extend `compare-agy-body.ts` with
-   a captured multi-tool turn, since its step-1 fixtures cannot see this.
+1. **`last_step_index` under parallel tool calls. — FIXED in `dc85160`.**
+   `buildRequest` derived both values from `contents.length`, but agy adds one step per
+   extra `functionCall` part, so every turn that issued two tools at once was off by one
+   per extra call. `countToolCallSteps()` now supplies the overflow, `scripts/
+test-request-steps.ts` pins the helper plus a parallel and a single-call turn, and a
+   captured turn with two parallel `bash` calls on the installed copy sent
+   `last_step_index 3` / `requestId …/4` for `contents 3`, `callsPerTurn [0,2,0]` — agy's
+   numbers, where the old formula sent 2 and 3. `compare-agy-body.ts` still has no
+   multi-tool fixture, so the wire comparison cannot see this class of drift on its own.
 
 2. **The `systemPromptAsUser` fallback.**
    It is triggered by `isGenericResourceExhausted`, which includes "model unavailable",
