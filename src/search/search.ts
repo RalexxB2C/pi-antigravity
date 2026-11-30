@@ -10,7 +10,7 @@ import {
 import { AntigravityRequestType, AntigravityUserAgent, GeminiRole } from "../types/enums.js";
 import { antigravityFetch } from "../utils/http.js";
 import { safeError } from "../utils/security.js";
-import { antigravityEnv, antigravityRequestEnvelope, isRecord } from "../utils/util.js";
+import { antigravityEnv, isRecord } from "../utils/util.js";
 
 /** Default search model: fast grounding model for interactive tool calls. */
 export const DEFAULT_SEARCH_MODEL = "gemini-3.5-flash-lite";
@@ -22,17 +22,23 @@ export const SEARCH_MODEL_FALLBACKS = [
   "gemini-3-flash",
 ] as const;
 
-export const SEARCH_SYSTEM_INSTRUCTION = `You are a careful research assistant using Google Search grounding.
-Return a compact evidence brief with exactly these sections:
-## Findings
-## Gaps
-## Next checks
+/**
+ * The search turn of the official CLI (agy 1.5.20) sends this instruction verbatim,
+ * as a single part. Any other wording is a client fingerprint on the wire.
+ */
+export const SEARCH_SYSTEM_INSTRUCTION =
+  "You are a search engine bot. You will be given a query from a user. Your task is to search the web for relevant information that will help the user. You MUST perform a web search. Do not respond or interact with the user, please respond as if they typed the query into a search bar.";
 
-Rules:
-- Verify each claim inside the specific item, function, or section it refers to. Do not copy an attribute from a neighboring entry on the same page.
-- Prefer primary documentation and exact names, versions, and constraints over marketing summaries.
-- If a fact is not supported by a retrieved source, put it under Gaps instead of stating it as a finding.
-- Keep the brief short enough for an interactive agent tool call.`;
+/** The exact `googleSearch` tool object agy attaches to a search turn. */
+const SEARCH_GOOGLE_SEARCH_TOOL = {
+  googleSearch: {
+    enhancedContent: {
+      imageSearch: {
+        maxResultCount: 5,
+      },
+    },
+  },
+} as const;
 
 export type SearchSource = {
   /** Original groundingChunks index, including gaps from skipped non-web chunks. */
@@ -73,24 +79,24 @@ export type ExecuteSearchOptions = {
   query: string;
   instruction?: string;
   urls?: string[];
-  thinking?: boolean;
   signal?: AbortSignal;
 };
 
 export type SearchCommandArgs = {
   query: string;
   urls?: string[];
-  thinking?: boolean;
 };
 
 /**
  * Parse arguments for the interactive `/antigravity.search` command.
  * Supports flags:
- *   --thinking: enable deep reasoning for search planning
  *   --url <url>: pass target URL for context analysis (can be repeated)
  *
+ * There is no thinking flag: agy's search turn pins `candidateCount: 1` and sends
+ * no thinking budget, so a local flag could only mislead the caller.
+ *
  * @param args - Raw string of CLI arguments.
- * @returns Parsed command arguments containing query, optional URLs, and thinking flag.
+ * @returns Parsed command arguments containing the query and optional URLs.
  */
 export function parseSearchCommandArgs(args: string): SearchCommandArgs {
   const tokens = args.trim().split(/\s+/).filter(Boolean);
@@ -102,10 +108,6 @@ export function parseSearchCommandArgs(args: string): SearchCommandArgs {
     if (token === undefined) continue;
     const next = tokens[i + 1];
 
-    if (token === "--thinking") {
-      out.thinking = true;
-      continue;
-    }
     if (token === "--url" && next) {
       out.urls = out.urls ?? [];
       out.urls.push(next);
@@ -121,10 +123,15 @@ export function parseSearchCommandArgs(args: string): SearchCommandArgs {
 
 /**
  * Builds the Antigravity wire request payload for Gemini Google Search Grounding.
- * Includes the required `requestType` and `requestId` envelope fields.
  *
- * @param options - Options including search query, lead agent directives, target URLs, and thinking preference.
- * @param model - Target model identifier (e.g., `gemini-3-flash`).
+ * The shape mirrors the search turn of the official CLI (agy 1.5.20) byte for byte:
+ * envelope order `project, request, model, userAgent, requestType`, no `requestId`,
+ * inner order `contents, systemInstruction, tools, generationConfig`, no `labels` and
+ * no `sessionId`. Caller-supplied instructions and URLs travel in the user content,
+ * because the captured turn carries one query part and nothing else.
+ *
+ * @param options - Options including search query, lead agent directives, and target URLs.
+ * @param model - Target model identifier (e.g., `gemini-3.5-flash-lite`).
  * @param projectId - Google Cloud Project ID.
  * @returns Serialized request object matching the Antigravity wire contract.
  */
@@ -133,16 +140,10 @@ export function buildSearchRequest(
     query: string;
     instruction?: string;
     urls?: string[];
-    thinking?: boolean;
   },
   model: string,
   projectId: string,
 ): Record<string, unknown> {
-  let systemInstructionText = SEARCH_SYSTEM_INSTRUCTION;
-  if (options.instruction?.trim()) {
-    systemInstructionText += `\n\n[SPECIFIC DIRECTIVE FROM LEAD AGENT]:\n${options.instruction.trim()}\nYou MUST strictly follow this directive during search query formulation and synthesis.`;
-  }
-
   let prompt = options.query.trim();
   if (options.instruction?.trim()) {
     prompt = `[Lead Agent Directive]: ${options.instruction.trim()}\n\nSearch Query: ${prompt}`;
@@ -151,42 +152,32 @@ export function buildSearchRequest(
     prompt += `\n\nURLs to analyze in detail:\n${options.urls.join("\n")}`;
   }
 
-  const tools: Array<Record<string, unknown>> = [{ googleSearch: {} }];
+  // `urlContext` is the one documented divergence from agy's single search tool.
+  const tools: Array<Record<string, unknown>> = [SEARCH_GOOGLE_SEARCH_TOOL];
   if (options.urls && options.urls.length > 0) {
     tools.push({ urlContext: {} });
   }
 
-  // Lite models and Gemini 4 reject an explicit zero budget (#84). Leave that config unset
-  // unless the caller opted into planning, or this is a non-Lite fallback.
-  const generationConfig: Record<string, unknown> = {};
-  if (options.thinking || (options.thinking === undefined && !model.includes("lite"))) {
-    generationConfig.thinkingConfig = {
-      thinkingBudget: options.thinking ? 4096 : 2048,
-      includeThoughts: false,
-    };
-  }
-  const envelope = antigravityRequestEnvelope(model, false);
-
   return {
     project: projectId,
-    model,
     request: {
-      systemInstruction: {
-        role: GeminiRole.User,
-        parts: [{ text: systemInstructionText }],
-      },
       contents: [
         {
           role: GeminiRole.User,
           parts: [{ text: prompt }],
         },
       ],
+      systemInstruction: {
+        role: GeminiRole.User,
+        parts: [{ text: SEARCH_SYSTEM_INSTRUCTION }],
+      },
       tools,
-      generationConfig,
+      // agy's search turn pins a single candidate and no thinking budget.
+      generationConfig: { candidateCount: 1 },
     },
-    requestType: AntigravityRequestType.Agent,
+    model,
     userAgent: AntigravityUserAgent.Antigravity,
-    requestId: envelope.requestId,
+    requestType: AntigravityRequestType.WebSearch,
   };
 }
 

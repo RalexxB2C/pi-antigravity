@@ -35,11 +35,6 @@ export default function (pi: ExtensionAPI): void {
           description: "Optional specific URLs to fetch and analyze alongside the search.",
         }),
       ),
-      thinking: Type.Optional(
-        Type.Boolean({
-          description: "Enable deeper thinking for complex analysis (default: false).",
-        }),
-      ),
     }),
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
       const apiKey = await ctx.modelRegistry.getApiKeyForProvider("antigravity");
@@ -56,7 +51,6 @@ export default function (pi: ExtensionAPI): void {
           query: params.query,
           instruction: params.instruction,
           urls: params.urls,
-          thinking: params.thinking,
           signal,
         });
         return {

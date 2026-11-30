@@ -25,17 +25,40 @@ async function main() {
   // 1. parseSearchCommandArgs
   const simple = parseSearchCommandArgs("mimo 2.6 release date");
   assert(simple.query === "mimo 2.6 release date", "simple query parsed");
-  assert(simple.thinking === undefined, "thinking undefined by default");
   assert(simple.urls === undefined, "urls undefined by default");
 
-  const withFlags = parseSearchCommandArgs("--thinking --url https://example.com/doc1 --url https://example.com/doc2 deep dive on specs");
+  const withFlags = parseSearchCommandArgs(
+    "--url https://example.com/doc1 --url https://example.com/doc2 deep dive on specs",
+  );
   assert(withFlags.query === "deep dive on specs", "query after flags");
-  assert(withFlags.thinking === true, "thinking flag parsed");
   assert(Array.isArray(withFlags.urls) && withFlags.urls.length === 2, "urls parsed");
   assert(withFlags.urls?.[0] === "https://example.com/doc1", "first url");
   assert(withFlags.urls?.[1] === "https://example.com/doc2", "second url");
 
-  // 2. buildSearchRequest
+  // 2. buildSearchRequest: the wire shape of agy 1.5.20's search turn.
+  const AGY_SEARCH_INSTRUCTION =
+    "You are a search engine bot. You will be given a query from a user. Your task is to search the web for relevant information that will help the user. You MUST perform a web search. Do not respond or interact with the user, please respond as if they typed the query into a search bar.";
+  const AGY_SEARCH_TOOLS = [
+    {
+      googleSearch: {
+        enhancedContent: {
+          imageSearch: {
+            maxResultCount: 5,
+          },
+        },
+      },
+    },
+  ];
+
+  type SearchRequestBody = {
+    contents: Array<{ role: string; parts: Array<{ text: string }> }>;
+    systemInstruction: { role: string; parts: Array<{ text: string }> };
+    tools: unknown[];
+    generationConfig: unknown;
+    labels?: unknown;
+    sessionId?: unknown;
+  };
+
   const req = buildSearchRequest(
     {
       query: "compare models",
@@ -47,6 +70,11 @@ async function main() {
     "test-project-123",
   );
 
+  strictAssert.deepEqual(
+    Object.keys(req),
+    ["project", "request", "model", "userAgent", "requestType"],
+    "envelope key order matches agy",
+  );
   assert(req.project === "test-project-123", "projectId set");
   assert(req.model === DEFAULT_SEARCH_MODEL, "model matches default");
   assert(DEFAULT_SEARCH_MODEL === "gemini-3.5-flash-lite", "default search model is flash lite");
@@ -54,52 +82,106 @@ async function main() {
     SEARCH_MODEL_FALLBACKS.join(",") === "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3-flash",
     "search fallbacks",
   );
-  assert(SEARCH_SYSTEM_INSTRUCTION.includes("## Findings"), "evidence brief findings");
-  assert(SEARCH_SYSTEM_INSTRUCTION.includes("## Gaps"), "evidence brief gaps");
-  assert(SEARCH_SYSTEM_INSTRUCTION.includes("## Next checks"), "evidence brief next checks");
-  assert(SEARCH_SYSTEM_INSTRUCTION.includes("neighboring entry"), "attribute bleed rule");
-  const fast = buildSearchRequest({ query: "clock.monotonic" }, DEFAULT_SEARCH_MODEL, "proj");
+  assert(SEARCH_SYSTEM_INSTRUCTION === AGY_SEARCH_INSTRUCTION, "instruction is agy's bot prompt verbatim");
+  assert(req.requestType === "web_search", "requestType is web_search");
+  assert(req.userAgent === "antigravity", "userAgent set to antigravity");
+  assert(!("requestId" in req), "requestId is absent, like agy");
+
+  const requestBody = req.request as SearchRequestBody;
   strictAssert.deepEqual(
-    (fast.request as { generationConfig: unknown }).generationConfig,
-    {},
-    "default Lite search omits thinking configuration",
+    Object.keys(requestBody),
+    ["contents", "systemInstruction", "tools", "generationConfig"],
+    "inner key order matches agy",
+  );
+  assert(!("labels" in requestBody), "labels absent from the search request");
+  assert(!("sessionId" in requestBody), "sessionId absent from the search request");
+  strictAssert.deepEqual(
+    requestBody.systemInstruction,
+    { role: "user", parts: [{ text: AGY_SEARCH_INSTRUCTION }] },
+    "systemInstruction is one user part with agy's exact text",
+  );
+  strictAssert.deepEqual(
+    requestBody.contents,
+    [{ role: "user", parts: [{ text: "[Lead Agent Directive]: focus on benchmarks\n\nSearch Query: compare models\n\nURLs to analyze in detail:\nhttps://benchmark.org" }] }],
+    "directive and URLs travel in the user content",
+  );
+  strictAssert.deepEqual(
+    requestBody.tools,
+    [...AGY_SEARCH_TOOLS, { urlContext: {} }],
+    "agy search tool plus urlContext only when URLs are passed",
+  );
+  strictAssert.deepEqual(
+    buildSearchRequest({ query: "clock.monotonic" }, DEFAULT_SEARCH_MODEL, "proj").request,
+    {
+      contents: [{ role: "user", parts: [{ text: "clock.monotonic" }] }],
+      systemInstruction: { role: "user", parts: [{ text: AGY_SEARCH_INSTRUCTION }] },
+      tools: AGY_SEARCH_TOOLS,
+      generationConfig: { candidateCount: 1 },
+    },
+    "a plain query sends agy's tool set with no urlContext",
   );
   for (const model of SEARCH_MODEL_FALLBACKS) {
-    for (const thinking of [undefined, false, true] as const) {
-      const request = buildSearchRequest({ query: "capital of France", thinking }, model, "proj");
-      const config = (
-        request.request as {
-          generationConfig: { thinkingConfig?: { thinkingBudget: number; includeThoughts: boolean } };
-        }
-      ).generationConfig;
-      if (thinking || (thinking === undefined && !model.includes("lite"))) {
-        strictAssert.deepEqual(config.thinkingConfig, {
-          thinkingBudget: thinking ? 4096 : 2048,
-          includeThoughts: false,
-        });
-      } else {
-        strictAssert.deepEqual(config, {}, "no explicit zero budget is sent");
-      }
-    }
+    const request = buildSearchRequest({ query: "capital of France" }, model, "proj");
+    const body = request.request as SearchRequestBody;
+    strictAssert.deepEqual(
+      body.generationConfig,
+      { candidateCount: 1 },
+      "every fallback model sends candidateCount 1 and no thinking config",
+    );
+    assert(request.requestType === "web_search", `${model} fallback keeps web_search`);
   }
-  assert(req.requestType === "agent", "requestType set to agent");
-  assert(req.userAgent === "antigravity", "userAgent set to antigravity");
-  assert(typeof req.requestId === "string" && req.requestId.length > 0, "requestId envelope generated");
 
-  const requestBody = req.request as any;
-  assert(requestBody?.tools?.some((t: any) => t.googleSearch), "googleSearch tool present");
-  assert(requestBody?.tools?.some((t: any) => t.urlContext), "urlContext tool present");
-  assert(
-    requestBody?.contents?.[0]?.parts?.[0]?.text?.includes("focus on benchmarks"),
-    "lead agent directive in user prompt",
+  // The captured agy response must still parse into sources and citations.
+  const captured = parseSearchResponse({
+    response: {
+      candidates: [
+        {
+          content: {
+            role: "model",
+            parts: [
+              {
+                thoughtSignature: "Ep0BCpoBAVjVB3tUXvuYSscTbPRzqyrEig2WW7veNicag1Dru+PHYM3gvRDvYBXqFUpiY20utEIR6J6hIxsa//ujUeSNoQFMJHN/i6h4qPI5Q30/xFUREDmBnQXiYhPBLIbAa1VT6cxQjUGbkhHssuxXPgRz+Rl31O3LwRQXLi9W0jhcsEdEKNgCRuxPzbEYp7s+aC23A/VcDqPJWnFNdA==",
+                text: "The current price of Bitcoin (BTC) is approximately **$58,900 to $59,400 USD**, fluctuating in real-time.",
+              },
+            ],
+          },
+          finishReason: "STOP",
+          groundingMetadata: {
+            webSearchQueries: ["Bitcoin price today USD", "current Bitcoin price in USD"],
+            groundingChunks: [
+              { web: { uri: "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQGPVuskPjWPhXCwHr2M7ibScuriRFM1-wIqd0Vxw0feowau9iWmceR6jCcf1VGItKvXWFFU9rNKDsItWPzJNJa-dB_qD_HXvjgeSJPByNbyQDUZlU-zTc4E6g==", title: "crypto.com" } },
+              { web: { uri: "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQFFCTuhch-1UOhezaJ6xpVkPAHaTBsLZSKlQ1BT2QzIIV4bjpusSVPouuOOGLg-lqFSw1QZR1UpeSr6js8Y76rrtSz29FI_MvNkjFk8c0G7Ctu-V0KMYJ-XkDkdRQ==", title: "coinbase.com" } },
+            ],
+            groundingSupports: [
+              {
+                segment: {
+                  endIndex: 104,
+                  text: "The current price of Bitcoin (BTC) is approximately **$58,900 to $59,400 USD**, fluctuating in real-time",
+                },
+                groundingChunkIndices: [0, 1],
+              },
+            ],
+          },
+        },
+      ],
+      usageMetadata: { promptTokenCount: 69, candidatesTokenCount: 47, totalTokenCount: 116 },
+      modelVersion: "gemini-3.5-flash-lite",
+      responseId: "apgNa_PgN4SCkdUPhaiFiQc",
+    },
+    traceId: "d1eb5f1f26974e9c",
+    metadata: {},
+  });
+  assert(captured.queries.length === 2, "captured response keeps both executed queries");
+  strictAssert.deepEqual(
+    captured.sources.map((source) => source.title),
+    ["crypto.com", "coinbase.com"],
+    "captured response yields both grounded sources",
   );
+  strictAssert.deepEqual(captured.supports?.map((support) => support.sourceIndices), [[0, 1]], "captured support keeps both sources");
   assert(
-    requestBody?.systemInstruction?.parts?.[0]?.text?.includes("focus on benchmarks"),
-    "lead agent directive in system instruction",
-  );
-  assert(
-    requestBody?.generationConfig?.thinkingConfig?.thinkingBudget === 4096,
-    "deep thinking budget applied",
+    formatSearchResult(captured).includes("[1] [crypto.com](") &&
+      formatSearchResult(captured).includes("[2] [coinbase.com]("),
+    "captured response still produces inline citations",
   );
 
   // 3. parseSearchResponse

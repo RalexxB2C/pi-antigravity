@@ -142,6 +142,8 @@ function registerCompatApiProvider(): void {
       streamSimple: streamAntigravity,
     });
   }
+  // Pi 0.86 exposes no image-registrar type, so the capability is probed at runtime
+  // through a cast; an older Pi simply leaves `registerImagesApiProvider` undefined.
   const registerImages = (
     piAiCompat as unknown as {
       registerImagesApiProvider?: CompatImagesProviderRegistrar;
@@ -457,15 +459,11 @@ export default function (pi: ExtensionAPI): void {
 
   pi.registerCommand("antigravity.search", {
     description:
-      "Search the web via Antigravity Grounding (usage: /antigravity.search [--thinking] [--url <url>] <query>)",
+      "Search the web via Antigravity Grounding (usage: /antigravity.search [--url <url>] <query>)",
     handler: async (args, ctx) => {
       const parsed = parseSearchCommandArgs(args || "");
       if (!parsed.query) {
-        emitCommandOutput(
-          ctx,
-          "Usage: /antigravity.search [--thinking] [--url <url>] <query>",
-          "warning",
-        );
+        emitCommandOutput(ctx, "Usage: /antigravity.search [--url <url>] <query>", "warning");
         return;
       }
       try {
@@ -483,7 +481,6 @@ export default function (pi: ExtensionAPI): void {
           apiKey,
           query: parsed.query,
           urls: parsed.urls,
-          thinking: parsed.thinking,
         });
         emitCommandOutput(ctx, result);
       } catch (error) {
