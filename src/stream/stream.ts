@@ -95,6 +95,7 @@ import {
   toPiCall,
 } from "./agy-tool-facade.js";
 import { AGY_TOOL_DECLARATIONS } from "./agy-tool-declarations.js";
+import { agyPromptRuntimeInfo, agyPromptShapeEnabled, buildAgySystemPrompt } from "./agy-prompt.js";
 import {
   antigravityEnv,
   antigravityRequestEnvelope,
@@ -1199,19 +1200,42 @@ export function buildRequest(
   const systemPromptText = rawSystemPromptText
     ? sanitizeSystemPrompt(rawSystemPromptText)
     : undefined;
+  // Resolved before the system parts so the shaped prompt can name the same
+  // conversation the envelope carries.
+  const trajectory = resolveSessionTrajectory(context, options.sessionId);
   const declaredTools = resolveCurrentTools(context);
   const systemParts = systemPromptText
     ? [{ text: sanitizeText(systemPromptText) }]
     : [{ text: sanitizeSystemPrompt(ANTIGRAVITY_SYSTEM_INSTRUCTION) }];
-  systemParts.push(...injectedSkills.map((skill) => ({ text: sanitizeText(skill) })));
+  const basePromptText = systemParts[0]?.text ?? "";
 
   const { contents, hasDegradedToolObservations } = convertMessagesWithMetadata(
     model,
     context,
     runtimeModel,
   );
-  if (noPreambleEnabled()) {
-    systemParts.push({ text: ANTIGRAVITY_NO_PREAMBLE_INSTRUCTION });
+  if (agyPromptShapeEnabled()) {
+    // One part, in the CLI's section shape: the guard belongs inside
+    // `<final_answer_accuracy>` rather than beside the prompt as a second part.
+    const runtimeInfo = agyPromptRuntimeInfo();
+    systemParts.length = 0;
+    systemParts.push({
+      text: sanitizeText(
+        buildAgySystemPrompt({
+          systemPromptText: basePromptText,
+          skillBlocks: injectedSkills,
+          guardInstruction: noPreambleEnabled() ? ANTIGRAVITY_NO_PREAMBLE_INSTRUCTION : undefined,
+          appDataDirectory: runtimeInfo.appDataDirectory,
+          artifactDirectory: runtimeInfo.artifactDirectory,
+          conversationId: trajectory.conversationId,
+        }),
+      ),
+    });
+  } else {
+    systemParts.push(...injectedSkills.map((skill) => ({ text: sanitizeText(skill) })));
+    if (noPreambleEnabled()) {
+      systemParts.push({ text: ANTIGRAVITY_NO_PREAMBLE_INSTRUCTION });
+    }
   }
   if (hasDegradedToolObservations) {
     appendTurn(contents, GeminiRole.User, [
@@ -1289,10 +1313,7 @@ export function buildRequest(
       (m) => m.role === "assistant" && m.stopReason !== "error" && m.stopReason !== "aborted",
     ).length ?? 0;
 
-  const { conversationId, trajectoryId, sessionId } = resolveSessionTrajectory(
-    context,
-    options.sessionId,
-  );
+  const { conversationId, trajectoryId, sessionId } = trajectory;
 
   const envelope = antigravityRequestEnvelope(runtimeModel, {
     isClaude,
