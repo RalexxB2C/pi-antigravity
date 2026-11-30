@@ -57,11 +57,15 @@ export function endpointCandidates(): string[] {
 }
 
 // Catalog visibility is gated on the CLI version. 1.2.4 hides Gemini 4 Argon.
-// 1.5.19 is the official agy release whose own user-agent was captured on the wire.
-// shortcut: version and build CL stay pinned to that captured release, so a newer agy build
-// is not claimed; update both when a release moves the model catalog.
-const CLIENT_VERSION = "1.5.19";
-const CLIENT_BUILD = "1031513713";
+// 1.5.20 is the current official agy release. Its build stamp is the mint-client
+// changelist baked into the binary ("changelist 1031873201 with baseline 1031873201
+// in a mint client based on //depot/google3"); 1.5.19 carried 1031513713.
+// Identification only: the catalog was byte-identical for 1.5.19/1031513713,
+// 1.5.20/1031873201 and a mismatched pair, so this bump changes nothing the API
+// returns today. It keeps the claim honest instead of lagging a release behind.
+// shortcut: pinned by hand; bump both when a release moves the model catalog.
+const CLIENT_VERSION = "1.5.20";
+const CLIENT_BUILD = "1031873201";
 
 const OS_TYPES: Record<string, string> = { win32: "windows", darwin: "darwin", linux: "linux" };
 const ARCHES: Record<string, string> = { x64: "amd64", arm64: "arm64", ia32: "386" };
