@@ -1185,6 +1185,18 @@ export function inlineSystemInstruction(
 }
 
 /** Exported for unit tests. */
+/**
+ * Steps agy counts beyond one per content block: every `functionCall` part after the
+ * first in a turn is another step. Deriving the step from `contents.length` alone
+ * agrees with the CLI on single-call turns and drifts by one per parallel call.
+ */
+export function countToolCallSteps(contents: GeminiContent[]): number {
+  return contents.reduce((extra, turn) => {
+    const calls = turn.parts.filter((part) => "functionCall" in part).length;
+    return extra + Math.max(0, calls - 1);
+  }, 0);
+}
+
 export function buildRequest(
   model: Model<Api>,
   context: Context,
@@ -1301,13 +1313,17 @@ export function buildRequest(
     runtimeModel.startsWith("gpt-oss-") ||
     (!model.id.startsWith("gemini-") && !runtimeModel.startsWith("gemini-"));
 
-  // Pure agy CLI wire alignment:
-  // - step in requestId (.../<step>) equals contents.length (total content blocks)
-  // - last_step_index is 0-based index of the last content block (contents.length - 1)
+  // agy CLI wire alignment:
+  // - step in requestId (.../<step>) is last_step_index + 1
+  // - last_step_index is a step counter, not a turn index: agy adds one step per
+  //   content block and one more per extra `functionCall` part, so a turn that
+  //   issues two tools advances it twice (captured: contents 5 with one two-call
+  //   turn sends last_step_index "5" and requestId .../6)
   // - request_id is ${trajectoryId}-${requestIndex} (0-based HTTP request sequence counter)
   //   In multi-turn agent loops (with tools), every completed assistant response increments the request counter.
-  const step = Math.max(1, request.contents.length);
-  const lastStepIndex = String(Math.max(0, request.contents.length - 1));
+  const toolCallSteps = countToolCallSteps(request.contents);
+  const step = Math.max(1, request.contents.length + toolCallSteps);
+  const lastStepIndex = String(Math.max(0, request.contents.length - 1 + toolCallSteps));
   const requestIndex =
     context.messages?.filter(
       (m) => m.role === "assistant" && m.stopReason !== "error" && m.stopReason !== "aborted",

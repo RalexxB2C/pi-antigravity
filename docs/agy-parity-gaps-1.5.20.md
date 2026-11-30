@@ -22,39 +22,39 @@ bug is most likely, each with a check that would catch it.
 
 ## Confirmed behavior
 
-| Area | agy 1.5.20 | pi-antigravity | Verdict |
-| --- | --- | --- | --- |
-| Model picker | 10 runtime ids | 7 public models from 29 advertised runtime ids | grouping, not loss |
-| `sessionId` type | JSON string | JSON string | aligned |
-| `sessionId` required | no | always sent | tolerated |
-| `functionResponse` role | `model` turn | `user` turn | tolerated |
-| `functionCall.id` | always | only Claude / GPT-OSS | tolerated |
-| `last_step_index` | counts each functionCall part | `contents.length - 1` | diverges on parallel calls |
-| `last_execution_id` label | sent after a subagent returns | never sent | diverges |
-| `agent_monitoring` judge | 1-2 requests per pending tool call | never sent | policy only |
-| `systemInstruction` size | 42,696 chars | 134,698 chars on this machine | cost, not a limit |
-| Tool declaration schemas | 15 | 18, the 15 identical + 3 MCP carriers | known/accepted |
-| Search body | 676 bytes, `generateContent` | same shape, `urlContext` when URLs given | aligned |
-| Page fetch | direct `GET` | `v1internal:rewriteUri` + trawler cache | ours-only path |
+| Area                      | agy 1.5.20                         | pi-antigravity                                 | Verdict                    |
+| ------------------------- | ---------------------------------- | ---------------------------------------------- | -------------------------- |
+| Model picker              | 10 runtime ids                     | 7 public models from 29 advertised runtime ids | grouping, not loss         |
+| `sessionId` type          | JSON string                        | JSON string                                    | aligned                    |
+| `sessionId` required      | no                                 | always sent                                    | tolerated                  |
+| `functionResponse` role   | `model` turn                       | `user` turn                                    | tolerated                  |
+| `functionCall.id`         | always                             | only Claude / GPT-OSS                          | tolerated                  |
+| `last_step_index`         | counts each functionCall part      | `contents.length - 1`                          | diverges on parallel calls |
+| `last_execution_id` label | sent after a subagent returns      | never sent                                     | diverges                   |
+| `agent_monitoring` judge  | 1-2 requests per pending tool call | never sent                                     | policy only                |
+| `systemInstruction` size  | 42,696 chars                       | 134,698 chars on this machine                  | cost, not a limit          |
+| Tool declaration schemas  | 15                                 | 18, the 15 identical + 3 MCP carriers          | known/accepted             |
+| Search body               | 676 bytes, `generateContent`       | same shape, `urlContext` when URLs given       | aligned                    |
+| Page fetch                | direct `GET`                       | `v1internal:rewriteUri` + trawler cache        | ours-only path             |
 
 Live probes against `daily-cloudcode-pa.googleapis.com` with the active account
 (project `aicode-consumers`), agy-shaped bodies except where noted:
 
-| Probe | Result |
-| --- | --- |
-| Baseline agy-shaped body | 200 |
-| `sessionId` as JSON number | 400 `INVALID_ARGUMENT ... (TYPE_STRING)` |
-| No `sessionId` | 200 |
-| Unknown tool declaration, never called | 200 |
-| Child labels without `parent_cascade_id` | 200 |
-| `functionResponse` in `user` role, real signature | 200 |
-| `functionResponse` in `model` role, real signature | 200 |
-| `functionCall` without `thoughtSignature` | 400 `Function call is missing a thought_signature` |
-| 1,000,000-char `systemInstruction` | 200 (8.1 s) |
-| 4,500,000-char `systemInstruction` | 200 (23.3 s) |
-| 30 tool declarations | 200 |
-| Unsuffixed `gemini-3.8-flash` / `gemini-4-hydrogen-tiered` | 404 `NOT_FOUND` |
-| Every suffixed id the catalog routes to | 200 |
+| Probe                                                      | Result                                             |
+| ---------------------------------------------------------- | -------------------------------------------------- |
+| Baseline agy-shaped body                                   | 200                                                |
+| `sessionId` as JSON number                                 | 400 `INVALID_ARGUMENT ... (TYPE_STRING)`           |
+| No `sessionId`                                             | 200                                                |
+| Unknown tool declaration, never called                     | 200                                                |
+| Child labels without `parent_cascade_id`                   | 200                                                |
+| `functionResponse` in `user` role, real signature          | 200                                                |
+| `functionResponse` in `model` role, real signature         | 200                                                |
+| `functionCall` without `thoughtSignature`                  | 400 `Function call is missing a thought_signature` |
+| 1,000,000-char `systemInstruction`                         | 200 (8.1 s)                                        |
+| 4,500,000-char `systemInstruction`                         | 200 (23.3 s)                                       |
+| 30 tool declarations                                       | 200                                                |
+| Unsuffixed `gemini-3.8-flash` / `gemini-4-hydrogen-tiered` | 404 `NOT_FOUND`                                    |
+| Every suffixed id the catalog routes to                    | 200                                                |
 
 ## Scope
 
@@ -67,21 +67,21 @@ prints **public** models and groups tiers into thinking levels. `fetchAvailableM
 on the daily endpoint advertises 29 runtime ids and 13 recommended ids; the catalog
 builder turns those into 7 public models:
 
-| Public model | Runtime ids | Levels |
-| --- | --- | --- |
-| `gemini-4-hydrogen` | `-low`, `-medium`, `-high`, `-xhigh` | low/medium/high/xhigh |
-| `gemini-4-hydrogen-sonar` | `-sonar` | high only |
-| `gemini-4-hydrogen-tiered` | `-tiered-high`, `-tiered-xhigh` | high/xhigh |
-| `gemini-3.8-flash` | `-low`, `-medium`, `-high` | low/medium/high |
-| `claude-opus-4-6` | `claude-opus-4-6-thinking` | high only |
-| `claude-sonnet-4-6` | `claude-sonnet-4-6` | high only |
-| `gpt-oss-120b` | `-medium` | medium only |
+| Public model               | Runtime ids                          | Levels                |
+| -------------------------- | ------------------------------------ | --------------------- |
+| `gemini-4-hydrogen`        | `-low`, `-medium`, `-high`, `-xhigh` | low/medium/high/xhigh |
+| `gemini-4-hydrogen-sonar`  | `-sonar`                             | high only             |
+| `gemini-4-hydrogen-tiered` | `-tiered-high`, `-tiered-xhigh`      | high/xhigh            |
+| `gemini-3.8-flash`         | `-low`, `-medium`, `-high`           | low/medium/high       |
+| `claude-opus-4-6`          | `claude-opus-4-6-thinking`           | high only             |
+| `claude-sonnet-4-6`        | `claude-sonnet-4-6`                  | high only             |
+| `gpt-oss-120b`             | `-medium`                            | medium only           |
 
 pi therefore exposes a **superset** of runtime ids with fewer picker rows, plus two
 models the agy picker omits (`-sonar`, `-tiered`). `gemini-3.8-flash-tiered` is
 advertised and surfaced by neither client.
 
-What is genuinely fragile is the *resolution*: an unsuffixed public id is never a valid
+What is genuinely fragile is the _resolution_: an unsuffixed public id is never a valid
 runtime id for the hydrogen and 3.8-flash families (both return 404), so any path that
 fails to resolve the effort suffix surfaces as "model unavailable" instead of degrading.
 That includes the endpoint walk, because the production endpoint advertises 20 ids and
@@ -145,13 +145,14 @@ Different, and visible only with a real tool result in `contents`:
   and `requestId .../6`; we send `"4"` and `.../5`. cap2 request 2 sends `"3"` / `.../4`;
   we send `"2"` / `.../3`. Single-call turns agree, which is why the existing compare
   tool, built on step-1 bodies, reports a match.
+
 - **`last_execution_id`.** cap3's third parent request carries
   `last_execution_id: "<child execution uuid>"` alongside the usual nine labels. Our
   `src/utils/util.ts:225` states that agy never sends it, and that comment is wrong.
 - **`subagent_type`.** We always send `"self"`. agy sends the typed value of the
   spawned agent (`"research"`), and a typed child gets a different surface: 31,244-char
   prompt with 6 sections and 6 declarations (`read_file, search_web, run_command,
-  send_message, schedule, manage_task`) instead of 15. The fixture child
+send_message, schedule, manage_task`) instead of 15. The fixture child
   (`subagent-body.json`) is a `"self"` child, which is why the 15 declarations hold.
 - **`parent_cascade_id`.** agy sends the parent's cascade id on child turns. We cannot:
   a Pi child is a separate process with no caller id, and the server does not enforce it
@@ -201,7 +202,7 @@ Three places where the next bug is most likely, each with a check that catches i
    `buildRequest` (`src/stream/stream.ts:1309-1310`) derives both values from
    `contents.length`, but agy adds one step per extra `functionCall` part. Every turn
    that issues two tools at once is off by one per extra call, and no test covers it.
-   *Check:* build a request from two parallel tool results and assert
+   _Check:_ build a request from two parallel tool results and assert
    `labels.last_step_index` and the `requestId` step; extend `compare-agy-body.ts` with
    a captured multi-tool turn, since its step-1 fixtures cannot see this.
 
@@ -210,7 +211,7 @@ Three places where the next bug is most likely, each with a check that catches i
    and it replaces the entire 33k-token prompt with a user turn agy never sends. A
    resolution failure for an unsuffixed id therefore costs a full prompt and still
    fails.
-   *Check:* assert the fallback body has no `systemInstruction`, exactly one user turn,
+   _Check:_ assert the fallback body has no `systemInstruction`, exactly one user turn,
    and that it only fires for capacity 429s; add the body as a fixture so the compare
    tool sees it.
 
@@ -218,7 +219,7 @@ Three places where the next bug is most likely, each with a check that catches i
    The catalog unions both endpoints, so hydrogen is offered even when the next request
    may be served by `cloudcode-pa`, which does not have it. The 404 is then reported as
    a model error.
-   *Check:* stub the production catalog (4 public models) and assert the walk never
+   _Check:_ stub the production catalog (4 public models) and assert the walk never
    sends a hydrogen, sonar or tiered id to `cloudcode-pa`, or that the error names the
    endpoint/model mismatch instead of "model unavailable".
 
@@ -294,7 +295,7 @@ Three claims were re-measured from fresh mitmproxy captures of `agy 1.5.20`
    sends 32,432 chars in **6** sections, in an order that shares nothing with the parent
    (`user_information, skills, subagent_reminder, messaging, artifacts, user_rules`),
    and declares **6** tools (`read_file, search_web, run_command, send_message,
-   schedule, manage_task`). The 15-declaration child in
+schedule, manage_task`). The 15-declaration child in
    `scripts/fixtures/agy/subagent-body.json` is a `"self"` child, so both observations
    are correct. We always send `"self"`, which matches a Pi child being a generic clone.
 3. **`<user_rules>` is a section we never emit — new gap.** A parent turn whose working
@@ -310,6 +311,6 @@ Three claims were re-measured from fresh mitmproxy captures of `agy 1.5.20`
    `user_information` instead of a dedicated `user_rules` section. The existing fixture
    cannot see this, because it was captured in a directory without a rules file.
 
-*Check:* assert that `AGY_PROMPT_ORDER` carries `user_rules` and that a project-rules
+_Check:_ assert that `AGY_PROMPT_ORDER` carries `user_rules` and that a project-rules
 input lands there rather than in `user_information`; refresh the agent fixture from a
 capture whose cwd holds an `AGENTS.md`.
