@@ -23,6 +23,7 @@ const INPUT = {
     "</tools>",
     "<rules>",
     "Be concise in your responses.",
+    "State lives in ~/.pi/agent and .pi/todos.",
     "</rules>",
     "<docs>",
     "Documentation lives in the pi-coding-agent install tree.",
@@ -126,6 +127,30 @@ function testEmptySkillCatalogue(): void {
   assert.ok(!prompt.includes("<skills>"), "an empty catalogue must not emit an empty section");
 }
 
+function testPathsAndNestedCatalogue(): void {
+  // A path is not a product mention: renaming inside `~/.pi/agent` would break it.
+  const prompt = buildAgySystemPrompt({
+    ...INPUT,
+    systemPromptText: [
+      "<rules>",
+      "State lives in ~/.pi/agent and .pi/todos.",
+      "</rules>",
+      "<skills>",
+      "<available_skills>",
+      "  <skill><name>alpha</name></skill>",
+      "</available_skills>",
+      "</skills>",
+    ].join("\n"),
+  });
+  assert.ok(prompt.includes("~/.pi/agent"), "a home-relative path must survive verbatim");
+  assert.ok(prompt.includes(".pi/todos"), "a dotted path must survive verbatim");
+  assert.deepEqual(
+    tags(prompt),
+    [...AGY_PROMPT_ORDER],
+    "a nested catalogue wrapper must not read as a second section",
+  );
+}
+
 function testRendererSkipsEmptySections(): void {
   const rendered = renderAgyPrompt({ identity: "a", user_information: "b" });
   assert.equal(rendered, "<identity>\na\n</identity>\n\n<user_information>\nb\n</user_information>");
@@ -209,6 +234,7 @@ testGuardPlacement();
 testUserInformation();
 testEmptySkillCatalogue();
 testRendererSkipsEmptySections();
+testPathsAndNestedCatalogue();
 testBlockSplitKeepsAttributes();
 testEscapeHatch();
 testRequestIntegration();

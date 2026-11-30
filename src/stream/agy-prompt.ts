@@ -168,8 +168,10 @@ const IDENTIFIER_RENAMES: readonly (readonly [RegExp, string])[] = [
   [/\bsubagent_supervisor\b/gi, "invoke_subagent"],
   [/\btodo\b/gi, "manage_task"],
   [/\bmcp__[a-z0-9_]+\b/gi, "call_mcp_tool"],
-  [/\bPi\b/g, "the assistant"],
-  [/\bpi\b/g, "the assistant"],
+  // A leading dot, slash, or dash means this is a path or a package name, not a
+  // product mention: `~/.pi/agent` and `.pi/todos` must survive unchanged.
+  [/(?<![\w./-])Pi\b/g, "the assistant"],
+  [/(?<![\w./-])pi\b/g, "the assistant"],
 ];
 
 function neutralizeIdentifiers(text: string): string {
@@ -241,7 +243,13 @@ export function buildAgySystemPrompt(input: AgyPromptInput): string {
     .map((block) => block.body)
     .join("\n\n")
     .trim();
-  const skillCatalogue = [byTag("skills"), byTag("available_skills")].filter(Boolean).join("\n\n");
+  const skillCatalogue = [byTag("skills"), byTag("available_skills")]
+    .filter(Boolean)
+    // Pi nests its catalogue inside a wrapper it also uses at top level; left in,
+    // that wrapper reads as a second section tag on the wire.
+    .map((body) => body.replace(/^<\/?available_skills>$/gm, "").trim())
+    .filter(Boolean)
+    .join("\n\n");
   const cwd = byTag("cwd");
   const leftover = blocks
     .filter(
@@ -264,7 +272,7 @@ export function buildAgySystemPrompt(input: AgyPromptInput): string {
   const identityParts = [
     AGY_IDENTITY_OPENER,
     AGY_USER_LINE,
-    neutral(preamble),
+    neutral(preamble).replace(/\n{3,}/g, "\n\n"),
     renderToolLines(),
     // Pi's own tool section still carries per-tool rules we must not drop; it is
     // appended after the declaration list instead of replacing it.
