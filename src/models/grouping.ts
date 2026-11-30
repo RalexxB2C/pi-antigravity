@@ -423,18 +423,13 @@ function familyTemplate(
 }
 
 function publicModelName(group: RuntimeGroup): string {
-  const family = group.displayNames.map((name) => displayFamily(name)).find(Boolean);
-  if (family) {
-    return `${titleCase(family)}`;
-  }
-  return `${humanizePublicId(group.publicId)}`;
+  // Derived from the public id, not the server display name: the server names every
+  // thinking tier of a family the same ("Gemini 4 Hydrogen (High)"), which would give
+  // `gemini-4-hydrogen`, `-sonar` and `-tiered` identical labels in the picker.
+  return humanizePublicId(group.publicId);
 }
 
-function titleCase(value: string): string {
-  return value.replace(/\b([a-z])/g, (char) => char.toUpperCase());
-}
-
-export function humanizePublicId(id: string): string {
+function humanizePublicId(id: string): string {
   const tokens = id.split("-");
   const words: string[] = [];
   for (let i = 0; i < tokens.length; i++) {

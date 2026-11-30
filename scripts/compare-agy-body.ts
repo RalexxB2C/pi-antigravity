@@ -50,6 +50,10 @@ const ACCEPTED = new Map<string, string>([
     "request.generationConfig.maxOutputTokens",
     "we clamp to min(our runtime limit, Pi's model maxTokens); for an id outside our public catalog Pi's record caps the model at 65536 while agy sends the model's own 262144. A listed model sends its catalog max",
   ],
+  [
+    "request.contents[0].parts.length",
+    "Pi hands us the user's text inside its own <USER_REQUEST> envelope and appends a second envelope when an extension injects a notice, while agy sends one bare part. The envelope is Pi's, not this extension's",
+  ],
 ]);
 
 interface Difference {
