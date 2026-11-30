@@ -2014,13 +2014,26 @@ try {
 }
 // Wire fingerprint: Envelope & labels normalization (PR 4)
 // 1. antigravityRequestEnvelope backwards compatibility and options support
+// A captured agy turn carries exactly these nine labels, sorted; any extra key is a wire difference.
+const AGY_LABEL_KEYS = [
+  "cascade_id",
+  "last_step_index",
+  "model_enum",
+  "request_id",
+  "root_cascade_id",
+  "trajectory_id",
+  "trajectory_source",
+  "used_claude",
+  "used_claude_conservative",
+  "used_non_gemini_model",
+];
 const envDefault = antigravityRequestEnvelope("gemini-3.7-flash-high", false);
+assert.deepEqual(Object.keys(envDefault.labels), AGY_LABEL_KEYS);
 assert.equal(envDefault.labels.last_step_index, "0");
 assert.equal(envDefault.labels.request_id, `${envDefault.labels.trajectory_id}-0`);
 assert.equal(envDefault.labels.used_claude, "false");
 assert.equal(envDefault.labels.used_claude_conservative, "false");
 assert.equal(envDefault.labels.used_non_gemini_model, "false");
-assert.equal(envDefault.labels.last_execution_id, undefined);
 assert.equal(envDefault.labels.model_enum, "MODEL_PLACEHOLDER_M298");
 // agy marks its own traffic: one cascade id, and a CLI trajectory source.
 assert.equal(envDefault.labels.cascade_id, envDefault.labels.root_cascade_id);
@@ -2039,24 +2052,13 @@ const envMultiTurn = antigravityRequestEnvelope("gpt-oss-120b-medium", {
   step: 3,
 });
 assert.equal(envMultiTurn.labels.last_step_index, "2");
-assert.match(envMultiTurn.labels.last_execution_id, /^[0-9a-f-]{36}$/);
+// The captured CLI sends the same nine labels at step 0, 2 and 4: no execution-id label.
+assert.deepEqual(Object.keys(envMultiTurn.labels), AGY_LABEL_KEYS);
 assert.equal(envMultiTurn.labels.request_id, `${envMultiTurn.labels.trajectory_id}-2`);
 assert.equal(envMultiTurn.labels.used_claude, "false");
 assert.equal(envMultiTurn.labels.used_non_gemini_model, "true");
 assert.equal(envMultiTurn.labels.model_enum, "MODEL_OPENAI_GPT_OSS_120B_MEDIUM");
 assert.match(envMultiTurn.requestId, /^agent\/[0-9a-f-]+\/\d+\/[0-9a-f-]+\/3$/);
-
-const envInitialWithOverride = antigravityRequestEnvelope("gemini-3.7-flash-high", {
-  step: 1,
-  lastExecutionId: "should-be-ignored-on-step-1",
-});
-assert.equal(envInitialWithOverride.labels.last_execution_id, undefined);
-
-const envSubsequentWithOverride = antigravityRequestEnvelope("gemini-3.7-flash-high", {
-  step: 2,
-  lastExecutionId: "custom-id-on-step-2",
-});
-assert.equal(envSubsequentWithOverride.labels.last_execution_id, "custom-id-on-step-2");
 
 // 2. buildRequest wire labels across models
 const claudeSonnetModel = ANTIGRAVITY_MODELS.find((m) => m.id === "claude-sonnet-4-6")!;
@@ -2095,8 +2097,6 @@ const reqChatB_1 = buildRequest(
   "gemini-3.8-flash-high",
 );
 assert.notEqual(reqChatA_1.request.labels?.trajectory_id, reqChatB_1.request.labels?.trajectory_id);
-assert.equal(reqChatA_1.request.labels?.last_execution_id, undefined);
-assert.equal(reqChatB_1.request.labels?.last_execution_id, undefined);
 
 const multiTurnContext = {
   ...dummyContext,
@@ -2120,9 +2120,11 @@ const reqChatB_2 = buildRequest(
   { sessionId: "chat-session-B" },
   "gemini-3.8-flash-high",
 );
-assert.ok(reqChatA_2.request.labels?.last_execution_id);
-assert.ok(reqChatB_2.request.labels?.last_execution_id);
-assert.notEqual(reqChatA_2.request.labels?.last_execution_id, reqChatB_2.request.labels?.last_execution_id);
+// agy keeps the generationConfig keys in this order on every turn of a run.
+const gcKeys = (request: Record<string, unknown>): string[] =>
+  Object.keys((request.generationConfig as Record<string, unknown>) ?? {});
+assert.deepEqual(gcKeys(reqFlash38.request), ["maxOutputTokens", "thinkingConfig"]);
+assert.deepEqual(gcKeys(reqChatA_2.request), ["maxOutputTokens", "thinkingConfig"]);
 
 // Multi-turn sessionId stability with distinct explicit seeds (no cache claim).
 assert.equal(reqChatA_1.request.sessionId, reqChatA_2.request.sessionId);

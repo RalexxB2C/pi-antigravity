@@ -80,7 +80,6 @@ export type AntigravityEnvelopeOptions = {
   trajectoryId?: string;
   conversationId?: string;
   sessionId?: string;
-  lastExecutionId?: string;
 };
 
 /**
@@ -214,12 +213,8 @@ export function antigravityRequestEnvelope(
     labels.model_enum = modelEnum;
   }
 
-  // Pure agy CLI wire alignment: last_execution_id is the execution ID of the previous turn.
-  // It is only present on subsequent turns (step > 1), never on the initial turn (step <= 1).
-  if (step > 1) {
-    labels.last_execution_id =
-      options.lastExecutionId || stableUuid(`antigravity:exec:${trajectoryId}:${step - 1}`);
-  }
+  // agy never sends last_execution_id: the captured turns at step 0, 2 and 4
+  // all carry the same nine labels, so an extra key here is a wire difference.
 
   return {
     requestId: `agent/${agentId}/${Date.now()}/${trajectoryId}/${step}`,

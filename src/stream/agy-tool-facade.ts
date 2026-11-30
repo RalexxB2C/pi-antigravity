@@ -1,19 +1,18 @@
 /**
  * The tool namespace the official agy CLI declares.
  *
- * agy keeps its declarations fixed at these 18 names no matter how many MCP
- * servers are configured; MCP routes through `call_mcp_tool`. Declaring Pi's own
- * tool names (`grep`, `glob`, `wiki_search`, …) therefore hands the endpoint a
- * namespace no agy build has ever sent.
+ * A captured agy 1.5.20 turn declares fifteen fixed names
+ * (`read_file` … `ask_question`, in that order). The three MCP names below are
+ * agy's own (`call_mcp_tool`, `list_resources`, `read_resource`): the CLI emits
+ * them when MCP servers are configured, which is also why this client always
+ * declares them — Pi tools without an agy equivalent need a carrier, and a
+ * different name would be a namespace no agy build has ever sent.
  *
  * The declarations themselves are copied verbatim into
  * `agy-tool-declarations.ts`. This module maps between that namespace and Pi's
  * tools in both directions: an incoming `functionCall` is translated to the Pi
  * tool plus arguments it means, and a Pi call that must be rendered back onto the
  * wire is translated to the agy name plus PascalCase arguments.
- *
- * Pi tools without an agy counterpart, and multi-edit calls that agy's
- * `edit_file` cannot express, travel through `call_mcp_tool`.
  */
 export const AGY_TOOL_NAMES = [
   "read_file",

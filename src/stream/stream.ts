@@ -1245,16 +1245,17 @@ export function buildRequest(
   }
 
   const generationConfig: GeminiGenerationConfig = {};
+  // Key order matches agy: maxOutputTokens first, thinkingConfig second.
   // agy never sends temperature: sampling is fixed server-side per model, and a
   // caller-supplied value only moves the wire shape away from the CLI.
-  const thinking = getThinkingConfig(runtimeModel, options.reasoning ?? "off");
-  if (thinking) generationConfig.thinkingConfig = thinking;
   const maxAllowed = getMaxOutputTokens(model.id, runtimeModel);
   if (options.maxTokens !== undefined) {
     generationConfig.maxOutputTokens = Math.min(options.maxTokens, maxAllowed);
   } else {
     generationConfig.maxOutputTokens = Math.min(maxAllowed, model.maxTokens || maxAllowed);
   }
+  const thinking = getThinkingConfig(runtimeModel, options.reasoning ?? "off");
+  if (thinking) generationConfig.thinkingConfig = thinking;
   if (Object.keys(generationConfig).length) request.generationConfig = generationConfig;
 
   const tools = convertTools(declaredTools);
@@ -1869,6 +1870,20 @@ export async function streamResponse(
 
     for (const part of candidate?.content?.parts || []) {
       if (part.text !== undefined) {
+        // agy closes a functionCall response with an empty text part. It carries
+        // no content, so it must not open a block of its own: the assistant turn
+        // would end with an empty text part that the next request sends back.
+        if (part.text === "" && !part.thoughtSignature) continue;
+        if (part.text === "") {
+          // A signature-only text part still belongs to the block it closed.
+          const last = blocks[blocks.length - 1];
+          if (last?.type === "thinking" && !last.thinkingSignature) {
+            last.thinkingSignature = part.thoughtSignature;
+          } else if (last?.type === "text" && !last.textSignature) {
+            last.textSignature = part.thoughtSignature;
+          }
+          continue;
+        }
         hasContent = true;
         const isThinking = part.thought === true;
         const type = isThinking ? "thinking" : "text";
