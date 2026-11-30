@@ -398,7 +398,8 @@ export async function fetchAvailableRuntimeModel(
     requestedRuntimeModel,
     effort,
   ).then((result) => {
-    modelCache.set(cacheKey, { result, expiresAt: Date.now() + MODEL_CACHE_TTL_MS });
+    // A failed probe must not be cached: recovery would otherwise require a restart.
+    if (result) modelCache.set(cacheKey, { result, expiresAt: Date.now() + MODEL_CACHE_TTL_MS });
     return result;
   });
   inFlightModelLookups.set(cacheKey, promise);
