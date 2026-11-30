@@ -27,6 +27,15 @@ Why: the installed copy must be traceable to a commit. A local install replaces 
 source in `settings.json`, so `pi list` can no longer say which commit is running, and a
 hand-patched `node_modules` copy silently masks a change that was never pushed.
 
+## Delegation: OpenCode through `hc`, never the `subagent` tool
+
+Do not call Pi's `subagent` tool in this repository. Delegation goes to OpenCode through
+`hc` (or intercom). Pi subagents inherit this session's model and burn the same Antigravity
+accounts, so they must not be used here.
+
+Launch a delegate with `hc run --bg --name <name> --cwd <repo> opencode "<task>"` and have
+it report back with `hc send $HC_TERMINAL_ID "<result, files, verification>"`.
+
 ## Verifying local changes
 
 Run the checkout's own checks from the checkout (`yarn typecheck`, `yarn test`,
