@@ -56,14 +56,24 @@ export function endpointCandidates(): string[] {
   return explicit ? [assertSafeApiBaseUrl(explicit)] : ENDPOINT_FALLBACKS;
 }
 
-// Catalog visibility is gated on this version. 1.2.4 hides Gemini 4 Argon.
-// 1.5.11 matches the installed official agy CLI release.
-const DEFAULT_USER_AGENT =
-  "antigravity/cli/1.5.11 (aidev_client; os_type=linux; arch=amd64; cl=982146307; auth_method=consumer)";
+// Catalog visibility is gated on the CLI version. 1.2.4 hides Gemini 4 Argon.
+// 1.5.19 is the official agy release whose own user-agent was captured on the wire.
+// shortcut: version and build CL stay pinned to that captured release, so a newer agy build
+// is not claimed; update both when a release moves the model catalog.
+const CLIENT_VERSION = "1.5.19";
+const CLIENT_BUILD = "1031513713";
 
-/** Default User-Agent matching pure Antigravity CLI wire fingerprint. */
+const OS_TYPES: Record<string, string> = { win32: "windows", darwin: "darwin", linux: "linux" };
+const ARCHES: Record<string, string> = { x64: "amd64", arm64: "arm64", ia32: "386" };
+
+/**
+ * User-Agent in the official CLI shape, reporting the host it actually runs on.
+ * Claiming another OS and CPU is the part that reads as a wrapper, so it stays real.
+ */
 export function defaultUserAgent(): string {
-  return DEFAULT_USER_AGENT;
+  const os = OS_TYPES[process.platform] ?? process.platform;
+  const arch = ARCHES[process.arch] ?? process.arch;
+  return `antigravity/cli/${CLIENT_VERSION} (aidev_client; os_type=${os}; arch=${arch}; cl=${CLIENT_BUILD}; auth_method=consumer)`;
 }
 
 /** HTTP headers for Antigravity API requests matching CLI wire traffic. */
