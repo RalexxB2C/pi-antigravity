@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import type { Api, Context, Model } from "@earendil-works/pi-ai";
 import {
+  ANTIGRAVITY_NO_PREAMBLE_INSTRUCTION,
   buildRequest,
   inlineSystemInstruction,
   inlineSystemPreference,
   isInlineSystemEnabled,
+  noPreambleEnabled,
   shouldInlineSystem,
 } from "../src/stream/stream.ts";
 import type { GeminiContent } from "../src/types/types.ts";
@@ -50,6 +52,8 @@ const savedEnv = {
   NOAGY_INLINE_SYSTEM: process.env.NOAGY_INLINE_SYSTEM,
   ANTIGRAVITY_PROMPT_GUARD: process.env.ANTIGRAVITY_PROMPT_GUARD,
   NOAGY_PROMPT_GUARD: process.env.NOAGY_PROMPT_GUARD,
+  ANTIGRAVITY_NO_PREAMBLE: process.env.ANTIGRAVITY_NO_PREAMBLE,
+  NOAGY_NO_PREAMBLE: process.env.NOAGY_NO_PREAMBLE,
 };
 
 function clearInlineSystemEnv(): void {
@@ -57,6 +61,8 @@ function clearInlineSystemEnv(): void {
   delete process.env.NOAGY_INLINE_SYSTEM;
   delete process.env.ANTIGRAVITY_PROMPT_GUARD;
   delete process.env.NOAGY_PROMPT_GUARD;
+  delete process.env.ANTIGRAVITY_NO_PREAMBLE;
+  delete process.env.NOAGY_NO_PREAMBLE;
 }
 
 function restoreInlineSystemEnv(): void {
@@ -114,8 +120,8 @@ try {
   assert.ok(defaultReq.request.systemInstruction, "short prompt keeps systemInstruction");
   assert.deepEqual(
     defaultReq.request.systemInstruction?.parts.map((part) => part.text),
-    [SYSTEM_TEXT],
-    "short prompt stays in systemInstruction",
+    [SYSTEM_TEXT, ANTIGRAVITY_NO_PREAMBLE_INSTRUCTION],
+    "the anti-simulation guard travels with every prompt",
   );
   assert.equal(
     defaultReq.request.contents.some((turn) =>
@@ -124,6 +130,25 @@ try {
     false,
     "default does not duplicate the prompt into contents",
   );
+
+  // --- the guard is on by default and switchable -----------------------------
+
+  clearInlineSystemEnv();
+  assert.equal(noPreambleEnabled(), true, "the guard ships by default");
+  for (const off of ["0", "false", "off", " OFF "]) {
+    process.env.ANTIGRAVITY_NO_PREAMBLE = off;
+    assert.equal(noPreambleEnabled(), false, `"${off}" disables the guard`);
+    assert.deepEqual(
+      buildRequest(model, contextWithUserTurn(), "test-project", {}, "gemini-3.8-flash").request
+        .systemInstruction?.parts.map((part) => part.text),
+      [SYSTEM_TEXT],
+      `"${off}" leaves only the prompt`,
+    );
+  }
+  delete process.env.ANTIGRAVITY_NO_PREAMBLE;
+  process.env.NOAGY_NO_PREAMBLE = "off";
+  assert.equal(noPreambleEnabled(), false, "legacy NOAGY_ prefix disables the guard");
+  clearInlineSystemEnv();
 
   // --- prompt size is not a trigger -------------------------------------------
 
@@ -183,7 +208,11 @@ try {
   const firstTurn = inlineReq.request.contents[0];
   assert.equal(firstTurn?.role, "user", "first turn stays a user turn");
   assert.equal(firstTurn?.parts.length, 2, "prompt is prepended, existing part kept");
-  assert.deepEqual(firstTurn?.parts[0], { text: SYSTEM_TEXT }, "prompt text preserved verbatim");
+  assert.deepEqual(
+    firstTurn?.parts[0],
+    { text: `${SYSTEM_TEXT}\n\n${ANTIGRAVITY_NO_PREAMBLE_INSTRUCTION}` },
+    "prompt text preserved verbatim, guard folded in after it",
+  );
   assert.deepEqual(
     firstTurn?.parts[1],
     { text: "<USER_REQUEST>\nhello\n</USER_REQUEST>" },

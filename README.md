@@ -250,6 +250,7 @@ All primary environment variables start with `ANTIGRAVITY_`. The legacy `NOAGY_`
 | `ANTIGRAVITY_NO_KEEPALIVE` | Set to `1` to skip the keep-alive connection pool. |
 | `ANTIGRAVITY_NO_PREWARM` | Set to `1` to skip the TLS pre-warm request made on the first Antigravity request. |
 | `ANTIGRAVITY_INLINE_SYSTEM` | `1` / `true` / `on` folds the system prompt into the first user turn; `0` / `false` / `off` keeps wire-native `systemInstruction`; unset stays wire-native (also honors `ANTIGRAVITY_PROMPT_GUARD=off`). |
+| `ANTIGRAVITY_NO_PREAMBLE` | `0` / `false` / `off` drops the anti-simulation guard appended to the system prompt; unset keeps it. |
 | `ANTIGRAVITY_NO_EXTRA_TOOLS` | Set to `1` to stop registering the model-facing `google_search`, `read_url_content`, and `generate_image` tools. The `/antigravity.search`, `/antigravity.fetch`, and `/antigravity.image` commands stay available. |
 | `ANTIGRAVITY_USE_CREDITS` | Set to `1` (or `0`) to explicitly enable (or disable) automatic AI credit overages when standard quota is depleted. Defaults to inheriting `useG1Credits` from `~/.gemini/antigravity-cli/settings.json` only when that file sets the flag. Otherwise credit overages stay off. |
 | `ANTIGRAVITY_NO_SEARCH_TOOL` | Set to `1` to skip only the `google_search` tool, e.g. when another extension provides web search. |
@@ -283,6 +284,8 @@ Search-source requests, such as grounding redirects and public page-title lookup
 Instructions travel in the wire-native `systemInstruction`, the shape agy sends. Size is not the constraint the consumer endpoint enforces: a 40 000-character `systemInstruction` answers `200`, while the 126-character Pi identity sentence ("You are a coding assistant running inside pi…") answers a bogus `429 RESOURCE_EXHAUSTED`. The provider therefore rewrites that opener to a neutral sentence and keeps the field. A generic consumer `429` on a native first request still folds the prompt into the first user turn and replays the same model before moving on to sibling tiers, covering any prompt fingerprint the rewrite misses; confirmed account-quota errors do not trigger folding.
 
 `ANTIGRAVITY_INLINE_SYSTEM=1` (or `true` / `on`) always folds the instructions into the first user turn. `0` (or `false` / `off`, or `ANTIGRAVITY_PROMPT_GUARD=off` when unset) keeps them native, including on the `429` replay.
+
+One short guard rides along as the last part whether the prompt is native or folded: it forbids narration before a `functionCall`, invented `[Observation from …]` tool logs, and rule-check preambles. Gemini starts fabricating those once a tool history is long enough, and the prompt is the only place to forbid it. `ANTIGRAVITY_NO_PREAMBLE=0` (or `false` / `off`) drops the guard.
 
 ### What still identifies the client
 

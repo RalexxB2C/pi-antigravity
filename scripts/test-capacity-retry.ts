@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import {
+  ANTIGRAVITY_NO_PREAMBLE_INSTRUCTION,
   capacityAttemptLimit,
   clearCapacityRouteCache,
   isCapacityFailure,
@@ -116,7 +117,9 @@ try {
   assert.ok(requests[0]?.request.systemInstruction, "a large prompt starts wire-native");
   assert.equal(requests.length, 3, "compatibility-tier retry, then one fold-and-replay");
   assert.equal(requests.at(-1)?.request.systemInstruction, undefined, "the replay folds the prompt");
-  assert.deepEqual(requests.at(-1)?.request.contents, [{ role: "user", parts: [{ text: prompt }] }]);
+  assert.deepEqual(requests.at(-1)?.request.contents, [
+    { role: "user", parts: [{ text: `${prompt}\n\n${ANTIGRAVITY_NO_PREAMBLE_INSTRUCTION}` }] },
+  ]);
 
   // A prompt inside the old consumer cap behaved the same way.
   requests.length = 0;

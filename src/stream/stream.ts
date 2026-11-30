@@ -102,7 +102,7 @@ const ANTIGRAVITY_SYSTEM_INSTRUCTION =
   "You are Antigravity, a powerful agentic AI coding assistant designed by Google DeepMind. " +
   "You are pair programming with a user to solve coding tasks. Be concise, practical, and tool-aware.";
 
-const ANTIGRAVITY_NO_PREAMBLE_INSTRUCTION =
+export const ANTIGRAVITY_NO_PREAMBLE_INSTRUCTION =
   'CRITICAL: NEVER output rule checks, formatting guidelines, constraint checklists (e.g. "No emdashes"), internal thinking/reasoning preambles, or fake "[Observation from ...]" tool logs in the final response. When calling a tool, emit a real functionCall; never simulate tool calls or tool observations in plain text. Output only the final response.';
 
 const CONTINUATION_TEXT = "Continue the active task using the available instructions and context.";
@@ -1068,6 +1068,16 @@ export function isInlineSystemEnabled(): boolean {
 }
 
 /**
+ * `ANTIGRAVITY_NO_PREAMBLE=0` (or `false` / `off`) drops the anti-simulation guard;
+ * unset keeps it, which is the default because Gemini fabricates
+ * `[Observation from ...]` tool logs once a history is long enough.
+ */
+export function noPreambleEnabled(): boolean {
+  const raw = antigravityEnv("NO_PREAMBLE")?.trim().toLowerCase();
+  return !(raw === "0" || raw === "false" || raw === "off");
+}
+
+/**
  * Whether the assembled system parts must travel inside `contents`. Only
  * `ANTIGRAVITY_INLINE_SYSTEM` forces that shape; length is not a trigger.
  *
@@ -1124,10 +1134,7 @@ export function buildRequest(
   const declaredTools = resolveCurrentTools(context);
   const systemParts = systemPromptText
     ? [{ text: sanitizeText(systemPromptText) }]
-    : [
-        { text: sanitizeSystemPrompt(ANTIGRAVITY_SYSTEM_INSTRUCTION) },
-        { text: ANTIGRAVITY_NO_PREAMBLE_INSTRUCTION },
-      ];
+    : [{ text: sanitizeSystemPrompt(ANTIGRAVITY_SYSTEM_INSTRUCTION) }];
   systemParts.push(...injectedSkills.map((skill) => ({ text: sanitizeText(skill) })));
 
   const { contents, hasDegradedToolObservations } = convertMessagesWithMetadata(
@@ -1135,7 +1142,7 @@ export function buildRequest(
     context,
     runtimeModel,
   );
-  if (systemPromptText && hasDegradedToolObservations) {
+  if (noPreambleEnabled()) {
     systemParts.push({ text: ANTIGRAVITY_NO_PREAMBLE_INSTRUCTION });
   }
   if (hasDegradedToolObservations) {

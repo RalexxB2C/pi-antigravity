@@ -1459,7 +1459,11 @@ const quotedMarkerRequest = buildRequest(
   {},
   geminiRuntime,
 );
-assert.equal(quotedMarkerRequest.request.systemInstruction.parts.length, 1);
+assert.equal(quotedMarkerRequest.request.systemInstruction.parts.length, 2);
+assert.match(
+  quotedMarkerRequest.request.systemInstruction.parts[1]?.text ?? "",
+  /never simulate tool calls/,
+);
 assert.deepEqual(quotedMarkerRequest.request.contents[0]?.parts, [
   { text: "Explain [Observation from a log]" },
 ]);
@@ -1654,8 +1658,9 @@ const withPiPrompt = buildRequest(
   {},
   "gemini-3.7-flash-low",
 );
-assert.equal(withPiPrompt.request.systemInstruction.parts.length, 1);
+assert.equal(withPiPrompt.request.systemInstruction.parts.length, 2);
 assert.equal(withPiPrompt.request.systemInstruction.parts[0]?.text, "You are Pi. Follow AGENTS.md.");
+assert.match(withPiPrompt.request.systemInstruction.parts[1]?.text ?? "", /never simulate tool calls/);
 
 // Pi default prompt fingerprints that trigger false 429 RESOURCE_EXHAUSTED are neutralized (#137, #139, #145, #147, #155).
 // The opener is rewritten as a whole sentence group so native systemInstruction passes too.
