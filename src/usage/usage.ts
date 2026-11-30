@@ -72,6 +72,9 @@ function jsonHeaders(token: string): Record<string, string> {
   };
 }
 
+/** The usage panel is a read-only convenience; it must never hang a session. */
+const USAGE_TIMEOUT_MS = 30_000;
+
 async function postJson(
   path: string,
   token: string,
@@ -84,6 +87,7 @@ async function postJson(
         method: "POST",
         headers: jsonHeaders(token),
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(USAGE_TIMEOUT_MS),
       });
       setLastEndpoint(endpoint);
       setLastStatus(res.status);

@@ -12,6 +12,9 @@ export const REDIRECT_URI = "http://localhost:51121/oauth-callback";
 export const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 export const TOKEN_URL = "https://oauth2.googleapis.com/token";
 export const OAUTH_CALLBACK_TIMEOUT_MS = 5 * 60 * 1000;
+
+/** A hung token socket must not block every request that waits on credentials. */
+const OAUTH_TOKEN_TIMEOUT_MS = 30_000;
 export const SCOPES = [
   "https://www.googleapis.com/auth/aicode",
   "https://www.googleapis.com/auth/cloud-platform",
@@ -86,6 +89,7 @@ async function getUserEmail(token: string): Promise<string | undefined> {
       "https://www.googleapis.com/oauth2/v1/userinfo?alt=json",
       {
         headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(OAUTH_TOKEN_TIMEOUT_MS),
       },
     );
     if (!res.ok) return undefined;
@@ -361,6 +365,7 @@ export async function loginAntigravity(
 
     const tokenResponse = await fetchWithOAuthProxy(TOKEN_URL, {
       method: "POST",
+      signal: AbortSignal.timeout(OAUTH_TOKEN_TIMEOUT_MS),
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
         client_id: CLIENT_ID,
@@ -410,6 +415,7 @@ export async function refreshAntigravityToken(
   // Use Undici's fetch to keep response decompression on the same implementation.
   const response = await fetchWithOAuthProxy(TOKEN_URL, {
     method: "POST",
+    signal: AbortSignal.timeout(OAUTH_TOKEN_TIMEOUT_MS),
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       client_id: CLIENT_ID,
