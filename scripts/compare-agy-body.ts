@@ -30,8 +30,12 @@ const AGENT_FIXTURE = join(FIXTURE_DIR, "agent-body.json");
 const SEARCH_FIXTURE = join(FIXTURE_DIR, "search-body.json");
 const SUBAGENT_FIXTURE = join(FIXTURE_DIR, "subagent-body.json");
 
-/** Paths whose values legitimately differ between two clients; reported, never fatal. */
-const INFO_PATHS = new Set(["request.systemInstruction.parts[0].text", "project"]);
+/**
+ * Paths whose values legitimately differ between two clients; reported, never fatal.
+ * The prompt text is reduced to its section list before it gets here, so that list is
+ * compared structurally: a section the CLI emits and we do not is drift, not noise.
+ */
+const INFO_PATHS = new Set(["project"]);
 
 /**
  * Differences we know about, with the reason they stay. Anything not listed here is
@@ -160,7 +164,14 @@ function builtBodies(): FoundBodies {
   // SAFETY: buildRequest and buildSearchRequest accept a structural subset of pi's
   // Context; the fixture below supplies exactly the keys they read.
   const context = {
-    systemPrompt: "You are a coding agent. Be concise.",
+    // A real turn carries pi's own section blocks, and the prompt builder folds them
+    // into `<guidelines>`. A prompt without them renders thirteen sections as twelve,
+    // so the harness would compare a shape the client never sends.
+    systemPrompt:
+      "You are a coding agent. Be concise.\n\n" +
+      "<rules>\nStay inside the workspace.\n</rules>\n\n" +
+      "<project_context>\nNo project instructions.\n</project_context>\n\n" +
+      "<skills>\nA skill catalogue.\n</skills>",
     messages: [{ role: "user", content: "hello", timestamp: 0 }],
     tools: TOOLS,
   } as unknown as Context;
@@ -374,12 +385,19 @@ function normalizeLabels(value: JsonValue): JsonValue {
  * as a structural difference instead of hiding behind a length marker. A part with
  * no tags is reduced to its length, and every reduction keeps the same single key
  * so the diff reports sections rather than the shape of this function's output.
+ *
+ * A saved fixture already holds a reduction, so the reduction has to be idempotent:
+ * scanning `<sections:…>` for tags finds none and would report it as the length of
+ * the summary, throwing away the section list the fixture exists to record.
  */
+const REDUCED_INSTRUCTION = /^<(?:sections:[a-z_,]+|system-prompt:\d+)>$/;
+
 function normalizeSystemInstruction(value: JsonValue): JsonValue {
   if (!isRecord(value) || !Array.isArray(value.parts)) return normalize(value);
   const normalized = value.parts.map((part) => {
     const text = isRecord(part) ? part.text : undefined;
     if (typeof text !== "string") return { text: "<part>" };
+    if (REDUCED_INSTRUCTION.test(text)) return { text };
     const sections = [...text.matchAll(/^<([a-z_]+)>$/gm)].map((match) => match[1]!);
     // agy opens the child reminder inline, so the tag scan alone loses the one marker
     // that separates a subagent turn from a parent turn.
