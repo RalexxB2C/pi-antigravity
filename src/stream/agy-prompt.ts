@@ -1,6 +1,11 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { AGY_TOOL_NAMES, isSubagentTurn, type AgyToolName } from "./agy-tool-facade.js";
+import {
+  AGY_TOOL_NAMES,
+  isSubagentTurn,
+  isToolFacadeEnabled,
+  type AgyToolName,
+} from "./agy-tool-facade.js";
 
 /**
  * The shape of the official CLI's system instruction, captured from `agy` 1.5.20
@@ -83,6 +88,8 @@ export interface AgyPromptInput {
   conversationId?: string;
   /** Names this request declares. Omitted keeps the full served set. */
   toolNames?: readonly AgyToolName[];
+  /** Pi tools of this request that no declared name covers, alphabetized. */
+  shadowedToolNames?: readonly string[];
 }
 
 /**
@@ -230,6 +237,22 @@ function renderToolLines(names: readonly AgyToolName[]): string {
 }
 
 /**
+ * The tools the declarations above cannot name. Listing them by their Pi name is the
+ * only way they are reachable at all, so this paragraph travels with the list rather
+ * than living in a section of its own: same tag, no extra `<tag>` on the wire.
+ */
+function renderCarrierLines(names: readonly string[]): string | undefined {
+  if (names.length === 0 || !isToolFacadeEnabled()) return undefined;
+  return [
+    "The tools below have no declaration of their own. Call one through `call_mcp_tool` " +
+      'with `ServerName` set to `"pi"`, `ToolName` set to its name below, and `Arguments` ' +
+      "set to its arguments object. That is the normal path for them, not a fallback after " +
+      "an error.",
+    ...[...names].sort().map((name) => `- ${name}`),
+  ].join("\n");
+}
+
+/**
  * Build the single-part system instruction in the CLI's shape.
  *
  * Pi's own text is preserved and re-labelled rather than rewritten: its rules,
@@ -288,6 +311,7 @@ export function buildAgySystemPrompt(input: AgyPromptInput): string {
     AGY_USER_LINE,
     neutral(preamble).replace(/\n{3,}/g, "\n\n"),
     renderToolLines(input.toolNames ?? AGY_TOOL_NAMES),
+    renderCarrierLines(input.shadowedToolNames ?? []),
     // Pi's own tool section still carries per-tool rules we must not drop; it is
     // appended after the declaration list instead of replacing it.
     tools ? neutral(tools) : undefined,

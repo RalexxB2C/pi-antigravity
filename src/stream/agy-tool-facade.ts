@@ -120,6 +120,22 @@ export function servedAgyToolNames(piToolNames: Iterable<string>): AgyToolName[]
   });
 }
 
+/**
+ * The complement of the mask: Pi tools of this request that no declared agy name covers,
+ * so the carrier call is the only way to reach them. Alphabetical and deduplicated
+ * because it is rendered into the system instruction as-is.
+ */
+export function uncoveredPiToolNames(
+  piToolNames: Iterable<string>,
+  declared: readonly AgyToolName[],
+): string[] {
+  const covered = new Set<string>();
+  for (const name of declared) {
+    for (const piName of SERVED_BY[name] ?? []) covered.add(piName);
+  }
+  return [...new Set(piToolNames)].filter((name) => !covered.has(name)).sort();
+}
+
 const AGY_BY_PI = new Map<string, string>([
   ...Object.entries(PI_BY_AGY).map(([agyName, piName]) => [piName, agyName] as const),
   // Two Pi tools can reach one agy name, and the derived map keeps only one of them.

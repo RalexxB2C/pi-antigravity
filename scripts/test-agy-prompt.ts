@@ -189,6 +189,92 @@ function testEscapeHatch(): void {
   withShapeEnv("1", () => assert.equal(agyPromptShapeEnabled(), true));
 }
 
+function withFacadeEnv(value: string | undefined, body: () => void): void {
+  const saved = process.env.ANTIGRAVITY_TOOL_FACADE;
+  if (value === undefined) delete process.env.ANTIGRAVITY_TOOL_FACADE;
+  else process.env.ANTIGRAVITY_TOOL_FACADE = value;
+  try {
+    body();
+  } finally {
+    if (saved === undefined) delete process.env.ANTIGRAVITY_TOOL_FACADE;
+    else process.env.ANTIGRAVITY_TOOL_FACADE = saved;
+  }
+}
+
+function declaredLines(prompt: string): string[] {
+  return [...prompt.matchAll(/^- ([a-z_]+): /gm)].map((match) => match[1]!);
+}
+
+/**
+ * A tool with no declaration of its own is reachable only through the carrier, so the
+ * prompt has to name it and give the carrier call its shape; the declared set and the
+ * section list must not move an inch because of it.
+ */
+function testCarrierParagraph(): void {
+  const shadowed = ["wiki_recall", "propose_goal_draft"];
+  const prompt = buildAgySystemPrompt({ ...INPUT, shadowedToolNames: shadowed });
+  assert.deepEqual(tags(prompt), [...AGY_PROMPT_ORDER], "the carrier must not add a section");
+  assert.ok(prompt.includes("call_mcp_tool"), "the carrier call must be named");
+  assert.ok(prompt.includes('ServerName` set to `"pi"'), "and carry the pi server name");
+  assert.ok(prompt.includes("`ToolName`") && prompt.includes("`Arguments`"));
+  for (const name of shadowed) {
+    assert.ok(prompt.includes(`- ${name}`), `the shadowed tool ${name} must be listed`);
+  }
+  assert.ok(
+    prompt.indexOf("- propose_goal_draft") < prompt.indexOf("- wiki_recall"),
+    "the list is alphabetical so a diff of it is a diff of names",
+  );
+  assert.deepEqual(
+    declaredLines(prompt),
+    declaredLines(buildAgySystemPrompt(INPUT)),
+    "declaring prose must survive the paragraph unchanged",
+  );
+
+  const plain = buildAgySystemPrompt(INPUT);
+  assert.ok(!plain.includes("ServerName"), "no shadowed tool, no carrier paragraph");
+
+  withFacadeEnv("0", () => {
+    const off = buildAgySystemPrompt({ ...INPUT, shadowedToolNames: shadowed });
+    assert.ok(!off.includes("ServerName"), "the facade off means Pi's own names are forwarded");
+  });
+}
+
+/** The same contract as the wire sees it: buildRequest derives the list from the mask. */
+function testCarrierOnTheWire(): void {
+  // SAFETY: buildRequest reads only id, api, provider, and maxTokens off the model.
+  const model = {
+    id: "gemini-4-hydrogen-medium",
+    name: "Gemini 4 Hydrogen Medium",
+    api: "antigravity",
+    provider: "antigravity",
+    baseUrl: "https://cloudcode-pa.googleapis.com",
+    maxTokens: 8192,
+  } as unknown as Model<Api>;
+  const build = (toolNames: string[]): string => {
+    // SAFETY: buildRequest reads systemPrompt, messages, and tools off the context.
+    const context = {
+      systemPrompt: INPUT.systemPromptText,
+      messages: [{ role: "user", content: "hello", timestamp: 0 }],
+      tools: toolNames.map((name) => ({ name, description: name, parameters: {} })),
+    } as unknown as Context;
+    const parts = buildRequest(model, context, "test-project", {}, "gemini-4-hydrogen-medium")
+      .request.systemInstruction?.parts;
+    return parts?.[0] && "text" in parts[0] ? parts[0].text : "";
+  };
+
+  const shadowed = build(["read", "bash", "propose_goal_draft"]);
+  assert.ok(shadowed.includes("- propose_goal_draft"), "an unmasked Pi tool must be named");
+  assert.ok(!/^- read$/m.test(shadowed), "a masked tool travels under its agy name instead");
+  assert.ok(!/^- bash$/m.test(shadowed));
+
+  const covered = build(["read", "bash"]);
+  assert.ok(!covered.includes("ServerName"), "a fully covered request carries no paragraph");
+
+  withFacadeEnv("0", () => {
+    assert.ok(!build(["read", "propose_goal_draft"]).includes("ServerName"));
+  });
+}
+
 /**
  * The contract the wire sees: `buildRequest` emits one part in the agy shape, the
  * guard inside its own section, and the escape hatch restores the old two parts.
@@ -289,6 +375,8 @@ testRendererSkipsEmptySections();
 testPathsAndNestedCatalogue();
 testBlockSplitKeepsAttributes();
 testEscapeHatch();
+testCarrierParagraph();
+testCarrierOnTheWire();
 testRequestIntegration();
 testSubagentPromptShape();
 testSubagentDeclarations();

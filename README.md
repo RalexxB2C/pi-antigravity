@@ -125,6 +125,10 @@ Model availability, entitlement, quota groups, and resets are returned by the se
 
 ## Tools
 
+### Other Pi tools
+
+Pi's own tool names do not reach the model: the request declares agy's namespace instead. What does reach it is the list of the session's remaining Pi tools, with the instruction to call each one through `call_mcp_tool` with `ServerName` `"pi"`. An extension tool (the goal tools, the wiki, the browser, a Tmux job) therefore works even though the model never sees a typed signature for it, and a tool an extension advertises by name in its own instructions is still callable. `ANTIGRAVITY_TOOL_FACADE=0` turns this off and forwards Pi's declarations unchanged.
+
 ### Image generation
 
 The extension registers a `generate_image` tool the model can call. Images are written inside the project directory (default `.pi/generated-images/`). Image generation defaults to `gemini-3.1-flash-image`; model availability is account-dependent. Requests use the direct image endpoint, with the legacy streaming endpoint tried on HTTP 404. Existing model and endpoint fallbacks remain available.

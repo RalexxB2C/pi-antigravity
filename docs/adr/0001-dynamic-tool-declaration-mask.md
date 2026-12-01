@@ -52,7 +52,10 @@ name — is always declared. A full installation declares twelve; a bare one dec
   written to the wire as a spawn.
 - A Pi tool with no agy counterpart (the wiki, the browser, a Tmux job) is reachable only
   through the generic `call_mcp_tool` shape, which describes its arguments as an opaque
-  object. The model can call it; it does not get a typed signature.
+  object. The model can call it, but only if it knows the name: the prompt names every
+  shadowed tool of the request and gives the carrier call its shape, so a tool an extension
+  advertises by name in its own instructions is not a dead end. It still gets no typed
+  signature.
 - A name agy documents later is neither declared nor translated. The failure is loud — a
   call to a name we never declared — and is caught by the comparison ramp, not silently
   mapped to something else.
