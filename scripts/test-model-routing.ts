@@ -26,6 +26,7 @@ import {
   convertMessages,
   convertTools,
   friendlyAntigravityError,
+  isRetryableGenerationStop,
   mapStopReason,
 } from "../src/stream/index.js";
 import {
@@ -610,8 +611,12 @@ assert.match(functionCallBoundaryError, /new session/i);
 assert.match(functionCallBoundaryError, /re-login is not required/i);
 assert.equal(mapStopReason("STOP"), StopReason.Stop);
 assert.equal(mapStopReason("MAX_TOKENS"), StopReason.Length);
+// The backend's own output ceiling arrives as CONTINUATION, not MAX_TOKENS.
+assert.equal(mapStopReason("CONTINUATION"), StopReason.Length);
 assert.equal(mapStopReason("OTHER"), StopReason.Error);
 assert.equal(mapStopReason(undefined), StopReason.Stop);
+assert.equal(isRetryableGenerationStop("TOO_MANY_TOOL_CALLS"), true);
+assert.equal(isRetryableGenerationStop("CONTINUATION"), false);
 
 assert.match(friendlyAntigravityError(401, "nope"), /authentication failed/i);
 const validationBody = JSON.stringify({
@@ -1131,7 +1136,7 @@ const geminiRuntime = "gemini-3.7-flash-low";
 const validSig = "QkFTRTY0LXRlc3Qtc2lnbmF0dXJlLXRlc3QxMjM0NTY=";
 
 
-const continuationText = "Continue the active task using the available instructions and context.";
+const bridgeTurnText = "Continue the active task using the available instructions and context.";
 
 // A normal assistant text reply must not leave the Antigravity request ending in a model turn.
 const assistantTailContext = {
@@ -1158,7 +1163,7 @@ assert.deepEqual(
 assert.deepEqual(assistantTailContents[1]?.parts, [
   { text: "The file defines the request adapter." },
 ]);
-assert.deepEqual(assistantTailContents[2]?.parts, [{ text: continuationText }]);
+assert.deepEqual(assistantTailContents[2]?.parts, [{ text: bridgeTurnText }]);
 
 const userTailContext = {
   messages: [
@@ -1245,7 +1250,7 @@ assert.deepEqual(
   ["user", "model", "user"],
   "a leading function call must receive a preceding user bridge",
 );
-assert.deepEqual(leadingToolCallContents[0]?.parts, [{ text: continuationText }]);
+assert.deepEqual(leadingToolCallContents[0]?.parts, [{ text: bridgeTurnText }]);
 assert.ok(leadingToolCallContents[1]?.parts.every((part) => "functionCall" in part));
 assert.ok(leadingToolCallContents[2]?.parts.every((part) => "functionResponse" in part));
 const multimodalResultContext = {

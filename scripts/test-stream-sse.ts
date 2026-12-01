@@ -228,6 +228,38 @@ async function main() {
     "an unrecognised finish reason is reported verbatim",
   );
 
+  // The backend cuts a long turn at its own output ceiling and reports CONTINUATION
+  // rather than MAX_TOKENS. What arrived is real output, so the turn must survive as a
+  // truncation: an error here discards a turn the user paid for and stops the loop.
+  const continuation = sse({
+    response: {
+      candidates: [
+        {
+          content: { parts: [{ thought: true, text: "planning" }, { text: "partial" }] },
+          finishReason: "CONTINUATION",
+        },
+      ],
+      usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 65536, totalTokenCount: 65546 },
+    },
+  });
+  const continuationRun = await run([continuation]);
+  assert(
+    continuationRun.output.stopReason === "length",
+    `provider continuation is a truncation, got ${continuationRun.output.stopReason}`,
+  );
+  assert(
+    continuationRun.output.rawStopReason === "CONTINUATION",
+    "rawStopReason keeps CONTINUATION",
+  );
+  assert(
+    continuationRun.output.errorMessage === undefined,
+    `provider continuation is not an error, got ${JSON.stringify(continuationRun.output.errorMessage)}`,
+  );
+  assert(
+    continuationRun.output.content.some((b) => b.type === "text"),
+    "provider continuation keeps the partial turn",
+  );
+
   // One event may span several `data:` lines: they are only a payload after the
   // blank-line separator, joined with "\n". A parser that parses each line on its
   // own drops every fragment of this frame.

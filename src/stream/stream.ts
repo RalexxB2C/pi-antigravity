@@ -95,6 +95,7 @@ import {
   servedAgyToolNames,
   toAgyCall,
   toPiCall,
+  uncoveredPiToolNames,
 } from "./agy-tool-facade.js";
 import { AGY_TOOL_DECLARATIONS } from "./agy-tool-declarations.js";
 import { agyPromptRuntimeInfo, agyPromptShapeEnabled, buildAgySystemPrompt } from "./agy-prompt.js";
@@ -119,7 +120,9 @@ const ANTIGRAVITY_SYSTEM_INSTRUCTION =
 export const ANTIGRAVITY_NO_PREAMBLE_INSTRUCTION =
   'CRITICAL: NEVER output rule checks, formatting guidelines, constraint checklists (e.g. "No emdashes"), internal thinking/reasoning preambles, or fake "[Observation from ...]" tool logs in the final response. When calling a tool, emit a real functionCall; never simulate tool calls or tool observations in plain text. Output only the final response.';
 
-const CONTINUATION_TEXT = "Continue the active task using the available instructions and context.";
+// A bridge turn, unrelated to a provider continuation (finishReason CONTINUATION):
+// this text stands in for a user turn when the history needs one.
+const BRIDGE_TURN_TEXT = "Continue the active task using the available instructions and context.";
 const PLACEHOLDER_SYSTEM_TURN_TEXT = "Apply the active system instructions.";
 /**
  * A skill-only turn loses its text to the system prompt, so the injected turn has
@@ -601,7 +604,7 @@ function convertMessagesWithMetadata(
     ) {
       contents.splice(index, 0, {
         role: GeminiRole.User,
-        parts: [{ text: CONTINUATION_TEXT }],
+        parts: [{ text: BRIDGE_TURN_TEXT }],
       });
       index += 1;
     }
@@ -654,7 +657,7 @@ function convertMessagesWithMetadata(
   }
 
   // Google Antigravity requires a natural-language user part in the request,
-  // including tool-only continuation turns. Keep injected Skills in the system
+  // including tool-only bridge turns. Keep injected Skills in the system
   // instruction, then add this protocol bridge only when existing context gives
   // the model something concrete to act on.
   const hasUserText = contents.some(
@@ -664,7 +667,7 @@ function convertMessagesWithMetadata(
   );
   if (!hasUserText && contents.length > 0) {
     const bridge = {
-      text: CONTINUATION_TEXT,
+      text: BRIDGE_TURN_TEXT,
     };
     const userTurn = contents.find((turn) => turn.role === GeminiRole.User);
     if (userTurn) userTurn.parts.push(bridge);
@@ -678,7 +681,7 @@ function convertMessagesWithMetadata(
         "Antigravity request is missing tool result(s) for the final assistant tool call. Provide the corresponding tool result before continuing.",
       );
     }
-    appendTurn(contents, GeminiRole.User, [{ text: CONTINUATION_TEXT }]);
+    appendTurn(contents, GeminiRole.User, [{ text: BRIDGE_TURN_TEXT }]);
   }
 
   return { contents, hasDegradedToolObservations };
@@ -1261,9 +1264,13 @@ export function buildRequest(
   // conversation the envelope carries.
   const trajectory = resolveSessionTrajectory(context, options.sessionId);
   const declaredTools = resolveCurrentTools(context);
+  const piToolNames = (declaredTools ?? []).map((tool) => tool.name);
   // The mask: names whose Pi tool is on this request. Both the prose list and the wire
   // declarations come from it, so the two cannot disagree.
-  const servedToolNames = servedAgyToolNames((declaredTools ?? []).map((tool) => tool.name));
+  const servedToolNames = servedAgyToolNames(piToolNames);
+  // What the mask leaves out is still callable, but only through the carrier call, so the
+  // prompt has to name those tools or the model has no way to know they exist.
+  const shadowedToolNames = uncoveredPiToolNames(piToolNames, servedToolNames);
   const systemParts = systemPromptText
     ? [{ text: sanitizeText(systemPromptText) }]
     : [{ text: sanitizeSystemPrompt(ANTIGRAVITY_SYSTEM_INSTRUCTION) }];
@@ -1289,6 +1296,7 @@ export function buildRequest(
           artifactDirectory: runtimeInfo.artifactDirectory,
           conversationId: trajectory.conversationId,
           toolNames: servedToolNames,
+          shadowedToolNames,
         }),
       ),
     });
@@ -1427,6 +1435,10 @@ export function buildRequest(
 export function mapStopReason(reason: string | undefined): StopReason {
   if (reason === "STOP") return StopReason.Stop;
   if (reason === "MAX_TOKENS") return StopReason.Length;
+  // The backend cuts a long turn at its own output ceiling and reports CONTINUATION
+  // rather than MAX_TOKENS. What arrived is real output, so it stays a truncation
+  // the caller can continue from instead of a failed request.
+  if (reason === "CONTINUATION") return StopReason.Length;
   return reason ? StopReason.Error : StopReason.Stop;
 }
 
@@ -1460,7 +1472,13 @@ export function blockedResponseMessage(reason: string): string {
  * Content safety reasons are deliberately absent — replaying them only burns
  * quota.
  */
-const RETRYABLE_GENERATION_STOPS = new Set(["MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL"]);
+const RETRYABLE_GENERATION_STOPS = new Set([
+  "MALFORMED_FUNCTION_CALL",
+  "UNEXPECTED_TOOL_CALL",
+  // The turn was rejected for carrying too many calls at once; a replay usually
+  // comes back with fewer of them.
+  "TOO_MANY_TOOL_CALLS",
+]);
 
 /** Exported for unit tests. */
 export function isRetryableGenerationStop(reason: string | undefined): boolean {
@@ -1469,7 +1487,7 @@ export function isRetryableGenerationStop(reason: string | undefined): boolean {
 
 /** Public text for an exhausted retry loop; no digits pi could read as a status. */
 export function generationFailureMessage(reason: string, attempts: number): string {
-  return `Antigravity rejected the model's tool call ${attempts} times in a row (${reason}: the call could not be parsed). Nothing was executed. Ask again, or split the action into smaller steps.`;
+  return `Antigravity rejected the model's tool call ${attempts} times in a row (${reason}). Nothing was executed. Ask again, or split the action into smaller steps.`;
 }
 
 /** Account quota walls. These must stay non-retryable and may fail over to another login. */

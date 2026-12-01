@@ -120,8 +120,10 @@ try {
     )) as typeof fetch;
   const exhausted = await streamAntigravity(model, { messages: [] }, options).result();
   assert.equal(exhausted.stopReason, "error");
+  // The reason is carried verbatim; the wording stays cause-neutral because
+  // TOO_MANY_TOOL_CALLS reaches the same message without a parse failure.
+  assert.match(exhausted.errorMessage ?? "", /rejected the model's tool call 3 times/);
   assert.match(exhausted.errorMessage ?? "", /MALFORMED_FUNCTION_CALL/);
-  assert.match(exhausted.errorMessage ?? "", /could not be parsed/);
 } finally {
   globalThis.fetch = savedFetch;
   clearCapacityRouteCache();

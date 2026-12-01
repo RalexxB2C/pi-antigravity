@@ -15,6 +15,22 @@ transcript. Its central property is that a name is on the wire only if something
 answer it — see
 [ADR 1](adr/0001-dynamic-tool-declaration-mask.md).
 
+**Shadowed tool** — a Pi tool with no declaration of its own on the wire, because the
+facade has no agy name to give it. It is not unreachable; it just cannot be called by its
+own name. Most tools in a normal installation are shadowed.
+
+**Carrier call** — the single shape a shadowed tool travels in, and the reason a shadowed
+tool still works. Unlike a declared call, which rewrites the model's arguments into agy's
+spelling, a carrier call passes the arguments through as the Pi tool expects them.
+
+**Provider continuation** — the backend's own `finishReason` for a turn it cut at its
+output ceiling. It is a truncation, not a failure: what arrived is real output and Pi
+keeps it. Distinct from a **bridge turn**, and never a reason to abandon the turn.
+
+**Bridge turn** — text this extension synthesizes to stand in for a user turn the history
+is missing, so that the wire shape agy expects stays valid. It is our invention: the model
+answers it, the backend never sends it.
+
 **Capacity ladder** — the bounded retry schedule used when the backend reports it has no
 room (quota exhausted, transient backend fault). Distinct from an error the user must act
 on: a capacity failure is retried on a schedule, a rejected request is not. The first
