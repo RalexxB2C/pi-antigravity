@@ -650,7 +650,14 @@ export function clearModelEnumCache(): void {
  * models the `low`/`medium`/`high` levels (plus `xhigh` for the Gemini 4
  * family), so the wire never carries a level outside this set for them.
  */
-const THINKING_LEVEL_MODELS = /^(claude-|gemini-4|gemini-3\.8-flash)/;
+const THINKING_LEVEL_MODELS = /^(gemini-4|gemini-3\.8-flash)/;
+
+/**
+ * Claude answers 200 to a thinking level but produces no thought parts, while a budget
+ * produces them (`docs/agy-claude-thinking-probe.md`), and agy sends 1024 at every
+ * effort. A level here would be a fingerprint that costs the model its thinking.
+ */
+const CLAUDE_THINKING_BUDGET = 1024;
 
 /**
  * agy's effort to wire level mapping. `xhigh` is the only level agy sends as a
@@ -671,6 +678,10 @@ export function getThinkingConfig(
   modelId: string,
   effort: string | undefined,
 ): ThinkingWire | undefined {
+  if (modelId.startsWith("claude-")) {
+    if (!effort || effort === "off") return { includeThoughts: false, thinkingBudget: 0 };
+    return { includeThoughts: true, thinkingBudget: CLAUDE_THINKING_BUDGET };
+  }
   if (THINKING_LEVEL_MODELS.test(modelId)) {
     if (!effort || effort === "off") return { includeThoughts: false };
     const thinkingLevel = THINKING_LEVEL_BY_EFFORT[effort];

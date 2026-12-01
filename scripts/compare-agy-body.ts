@@ -20,6 +20,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Api, Context, Model } from "@earendil-works/pi-ai";
 import { buildRequest } from "../src/stream/stream.ts";
+import { AGY_TOOL_NAMES, servedAgyToolNames } from "../src/stream/agy-tool-facade.ts";
 import { buildSearchRequest } from "../src/search/search.ts";
 
 type Json = { [key: string]: JsonValue };
@@ -43,10 +44,6 @@ const INFO_PATHS = new Set(["project"]);
  */
 const ACCEPTED = new Map<string, string>([
   [
-    "request.tools[0].functionDeclarations.length",
-    "pi tools outside agy's own names ride call_mcp_tool, so the MCP carrier declarations are always sent",
-  ],
-  [
     "request.labels.keys",
     "a child turn carries the caller's cascade id in `parent_cascade_id`; a Pi child is a separate process and has none, so only `subagent_type` is sent",
   ],
@@ -56,7 +53,7 @@ const ACCEPTED = new Map<string, string>([
   ],
   [
     "request.contents[0].parts.length",
-    "Pi hands us the user's text inside its own <USER_REQUEST> envelope and appends a second envelope when an extension injects a notice, while agy sends one bare part. The envelope is Pi's, not this extension's",
+    "Pi hands us the user's text inside its own <USER_REQUEST> envelope and appends a second part when an extension injects a notice; we add the same <ADDITIONAL_METADATA> time block agy does, but not its <USER_SETTINGS_CHANGE>, because a Pi session has no CLI settings to announce",
   ],
 ]);
 
@@ -91,8 +88,13 @@ function main(): void {
   );
   if (absent.length > 0) console.log(`not in this capture: ${absent.join(", ")}`);
   let fatal = 0;
+  fatal += checkPartialInstall();
   for (const [label, ours, agy] of pairs) {
-    const differences = diffBodies(normalize(ours), normalize(agy));
+    fatal += checkDeclarations(label, ours, agy);
+    const differences = diffBodies(
+      normalize(withoutTools(ours)),
+      normalize(withoutTools(agy)),
+    );
     const structural = differences.filter((difference) => !INFO_PATHS.has(difference.path));
     const informational = differences.filter((difference) => INFO_PATHS.has(difference.path));
     const drift = structural.filter((difference) => !ACCEPTED.has(difference.path));
@@ -152,6 +154,20 @@ const TOOLS = [
   { name: "read", description: "Read a file.", parameters: { type: "object" as const } },
   { name: "bash", description: "Run a command.", parameters: { type: "object" as const } },
   { name: "google_search", description: "Search the web.", parameters: { type: "object" as const } },
+  // The rest of a full installation, so the mask is exercised in its widest state: every
+  // agy name that has a Pi carrier must be declared.
+  { name: "write", description: "Write a file.", parameters: { type: "object" as const } },
+  { name: "edit", description: "Edit a file.", parameters: { type: "object" as const } },
+  { name: "todo", description: "Track steps.", parameters: { type: "object" as const } },
+  { name: "tmux_run", description: "Run a job.", parameters: { type: "object" as const } },
+  { name: "tmux_jobs", description: "List jobs.", parameters: { type: "object" as const } },
+  { name: "intercom", description: "Message a peer.", parameters: { type: "object" as const } },
+  { name: "subagent", description: "Delegate.", parameters: { type: "object" as const } },
+  {
+    name: "ask_user_question",
+    description: "Ask the user.",
+    parameters: { type: "object" as const },
+  },
 ].map((tool) => ({ ...tool, parameters: { ...tool.parameters, properties: {} } }));
 
 interface FoundBodies {
@@ -160,10 +176,10 @@ interface FoundBodies {
   subagent?: Json;
 }
 
-function builtBodies(): FoundBodies {
+function agentContext(tools: typeof TOOLS): Context {
   // SAFETY: buildRequest and buildSearchRequest accept a structural subset of pi's
   // Context; the fixture below supplies exactly the keys they read.
-  const context = {
+  return {
     // A real turn carries pi's own section blocks, and the prompt builder folds them
     // into `<guidelines>`. A prompt without them renders thirteen sections as twelve,
     // so the harness would compare a shape the client never sends.
@@ -173,8 +189,12 @@ function builtBodies(): FoundBodies {
       "<project_context>\nNo project instructions.\n</project_context>\n\n" +
       "<skills>\nA skill catalogue.\n</skills>",
     messages: [{ role: "user", content: "hello", timestamp: 0 }],
-    tools: TOOLS,
+    tools,
   } as unknown as Context;
+}
+
+function builtBodies(): FoundBodies {
+  const context = agentContext(TOOLS);
   const agent = buildRequest(
     model,
     context,
@@ -262,6 +282,87 @@ function isChildTurn(body: Json): boolean {
   return instructionText(body).includes("<subagent_reminder>");
 }
 
+// ---------------------------------------------------------------- declarations
+
+/**
+ * The six names agy declares and this provider does not, each with the reason Pi has no
+ * carrier for it. A name listed here is a documented gap; a name agy declares that is on
+ * neither this list nor the served side is drift.
+ */
+const AGY_ONLY = new Map<string, string>([
+  ["schedule", "no Pi carrier: a Pi session has no scheduler tool"],
+  ["define_subagent", "no Pi carrier: Pi subagents come from agent definitions, not a tool"],
+  ["run_workflow", "no Pi carrier: Pi workflows are scripted, not called as a tool"],
+  ["swarm", "no Pi carrier: Pi's subagent tool has no shared message board"],
+  ["list_resources", "no Pi carrier: Pi does not expose MCP resources"],
+  ["read_resource", "no Pi carrier: Pi does not expose MCP resources"],
+]);
+
+/** The request object itself: a built body wraps it, a fixture keeps the wrapper. */
+function requestBodyOf(body: JsonValue): JsonValue {
+  return isRecord(body) && isRecord(body.request) ? body.request : body;
+}
+
+function declarationsOf(body: JsonValue): Json[] {
+  const request = requestBodyOf(body);
+  if (!isRecord(request) || !Array.isArray(request.tools)) return [];
+  return request.tools.flatMap((tool) =>
+    isRecord(tool) && Array.isArray(tool.functionDeclarations)
+      ? tool.functionDeclarations.filter(isRecord)
+      : [],
+  );
+}
+
+/** Drop the declarations so the structural walk compares everything else. */
+function withoutTools(body: JsonValue): JsonValue {
+  const request = requestBodyOf(body);
+  if (!isRecord(request)) return body;
+  const { tools: _tools, ...rest } = request;
+  return request === body ? rest : { ...(body as Json), request: rest };
+}
+
+/**
+ * Declarations are compared as a set of names, not as an array: the two clients declare
+ * different counts by design, so a positional diff would report every index after the
+ * first removal as a difference and bury the one fact that matters.
+ *
+ * The truth is the mask, not the capture: a capture holds the names agy declared while it
+ * ran, and that set depends on its MCP configuration (`call_mcp_tool` and the two resource
+ * names appear only when MCP servers are set up). So the checks are against the sixteen
+ * names agy can declare at all — the twelve this provider serves plus the six it records
+ * as gaps — and the capture only has to justify the names it does declare.
+ */
+function checkDeclarations(label: string, ours: JsonValue, agy: JsonValue): number {
+  const ourNames = declarationsOf(ours).map((declaration) => String(declaration.name));
+  const agyNames = declarationsOf(agy).map((declaration) => String(declaration.name));
+  // A search turn carries no declarations on either side, so it has nothing to compare.
+  if (agyNames.length === 0 && ourNames.length === 0) return 0;
+
+  const expected = servedAgyToolNames(TOOLS.map((tool) => tool.name));
+  const known = new Set<string>([...AGY_TOOL_NAMES, ...AGY_ONLY.keys()]);
+  let fatal = 0;
+  const differ = (message: string): void => {
+    console.log(`  DIFF declarations (${label}): ${message}`);
+    fatal += 1;
+  };
+
+  if (ourNames.join() !== expected.join()) {
+    differ(`sent [${ourNames.join(", ")}] but these Pi tools mask to [${expected.join(", ")}]`);
+  }
+  for (const name of ourNames) {
+    if (!known.has(name)) differ(`declared '${name}', which agy never declares`);
+  }
+  const absent = agyNames.filter((name) => !ourNames.includes(name));
+  for (const name of absent) {
+    if (!AGY_ONLY.has(name)) differ(`agy declares '${name}', which we neither serve nor record as a gap`);
+  }
+  console.log(
+    `  decl   ${label}: ${ourNames.length} sent; ${absent.length} of the capture's ` +
+      `${agyNames.length} are the recorded gaps (${absent.join(", ") || "none"})`,
+  );
+  return fatal;
+}
+
 function saveFixtures(path: string): void {
   const bodies = findBodies(path);
   mkdirSync(FIXTURE_DIR, { recursive: true });
@@ -286,6 +387,31 @@ function saveFixtures(path: string): void {
   if (written.length === 0) fail(`${path}: no agent, web_search, or subagent turn to save`);
   console.log(`wrote ${written.join(", ")}`);
   if (absent.length > 0) console.log(`left unchanged (not in this capture): ${absent.join(", ")}`);
+}
+
+function checkPartialInstall(): number {
+  // A host without pi-subagents and intercom leaves those names out of the mask. Build
+  // the real body through the same request builder, with only `read` installed, so the
+  // partial-installation claim is checked end to end rather than asserted on the helper.
+  // SAFETY: a built body always names its declarations, and the diff walks it as generic
+  // JSON; AntigravityGenerateRequest carries optional keys the walker tolerates.
+  const body = buildRequest(
+    model,
+    agentContext(TOOLS.filter((tool) => tool.name === "read")),
+    "<project>",
+    { reasoning: "medium" },
+    "gemini-4-hydrogen-medium",
+  ) as unknown as Json;
+  const names = declarationsOf(body).map((declaration) => String(declaration.name));
+  const expected = ["read_file", "call_mcp_tool"];
+  if (names.join() !== expected.join()) {
+    console.log(
+      `  DIFF declarations (partial install): sent [${names.join(", ")}] but the mask is [${expected.join(", ")}]`,
+    );
+    return 1;
+  }
+  console.log(`  decl   partial install (read only): ${names.join(", ")}`);
+  return 0;
 }
 
 function readFixture(path: string): JsonValue {

@@ -161,6 +161,36 @@ try {
   );
   assert.ok(seen.every((call) => !String(call.url).includes("businessaicode")));
 
+  // A 500 is a transient backend fault, which agy retries — so the ladder must retry it
+  // too, with a body rebuilt for the second attempt. Fast backoff keeps the test cheap.
+  process.env.ANTIGRAVITY_CAPACITY_BACKOFF_MS = "1";
+  process.env.ANTIGRAVITY_CAPACITY_ATTEMPTS = "2";
+  const afterFiveHundred: number[] = [];
+  globalThis.fetch = (async (_url, _init) => {
+    afterFiveHundred.push(1);
+    if (afterFiveHundred.length === 1) {
+      return new Response(JSON.stringify({ error: { code: 500, message: "internal error" } }), {
+        status: 500,
+      });
+    }
+    return new Response(
+      'data: {"response":{"candidates":[{"content":{"parts":[{"text":"recovered"}]},"finishReason":"STOP"}]}}\n\ndata: [DONE]\n\n',
+    );
+  }) as typeof fetch;
+  const retried = await streamAntigravity(
+    model,
+    { messages: [{ role: "user", content: "hi", timestamp: 1 }] },
+    { ...options, reasoning: "off" },
+  ).result();
+  assert.equal(retried.stopReason, "stop", retried.errorMessage);
+  assert.equal(
+    afterFiveHundred.length,
+    2,
+    `expected one retry after a 500, saw ${afterFiveHundred.length} request(s)`,
+  );
+  delete process.env.ANTIGRAVITY_CAPACITY_BACKOFF_MS;
+  delete process.env.ANTIGRAVITY_CAPACITY_ATTEMPTS;
+
   process.env.ANTIGRAVITY_LOCATION = "eu";
   process.env.ANTIGRAVITY_ENTERPRISE_PROJECT = "enterprise-project-1";
   process.env.ANTIGRAVITY_USER_TIER = "gcp-ge-standard";

@@ -7,6 +7,7 @@ import {
   ANTIGRAVITY_NO_PREAMBLE_INSTRUCTION,
   capacityAttemptLimit,
   clearCapacityRouteCache,
+  capacityBackoffSchedule,
   isCapacityFailure,
   isGenericResourceExhausted,
   streamAntigravity,
@@ -93,6 +94,18 @@ try {
   assert.equal(isCapacityFailure(429, "Rate limit exceeded, too many requests"), false);
   assert.equal(isCapacityFailure(400, "Resource has been exhausted"), false);
   assert.equal(isCapacityFailure(undefined, "Resource has been exhausted"), false);
+  // agy retries a bare 500; the other terminal statuses keep their own behaviour.
+  assert.equal(isCapacityFailure(500, ""), true);
+  assert.equal(isCapacityFailure(500, '{"error":{"code":500,"message":"Internal error"}}'), true);
+  // A 500 that names its own cause is this request being rejected, not load.
+  assert.equal(
+    isCapacityFailure(500, '{"error":{"code":500,"message":"Invalid argument: unknown model"}}'),
+    false,
+  );
+
+  // The ladder starts where the captured CLI waits: four seconds, then longer steps.
+  delete process.env.ANTIGRAVITY_CAPACITY_BACKOFF_MS;
+  assert.deepEqual(capacityBackoffSchedule(), [4_000, 8_000, 15_000, 25_000, 40_000]);
 
   // Ladder configuration is read per request, so tests and operators can shorten it.
   process.env.ANTIGRAVITY_CAPACITY_BACKOFF_MS = "5,5";

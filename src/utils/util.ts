@@ -242,6 +242,23 @@ export function sortObjectKeys<T extends Record<string, string>>(value: T): T {
   return sorted as T;
 }
 
+/**
+ * Local wall-clock time as an ISO 8601 stamp with an explicit offset, e.g.
+ * `2026-11-30T22:37:02+01:00`. The CLI sends this in the user turn's metadata
+ * envelope, and a `Z` stamp would name a different instant on a non-UTC host.
+ */
+export function localIsoTimestamp(date: Date = new Date()): string {
+  const pad = (value: number): string => String(Math.floor(value)).padStart(2, "0");
+  const offsetMinutes = -date.getTimezoneOffset();
+  const sign = offsetMinutes < 0 ? "-" : "+";
+  const absolute = Math.abs(offsetMinutes);
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+    `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}` +
+    `${sign}${pad(absolute / 60)}:${pad(absolute % 60)}`
+  );
+}
+
 /** Field order of the CLI's `request` object, read from a captured CLI request. */
 const AGY_REQUEST_KEY_ORDER = [
   "contents",

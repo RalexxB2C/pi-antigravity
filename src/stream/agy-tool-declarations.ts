@@ -1,11 +1,15 @@
 /**
- * The 18 tool declarations the official agy CLI sends, captured verbatim from
- * agy 1.5.20 (2026-11-30).
+ * The tool declarations this provider puts on the wire, copied shape-for-shape from
+ * the eighteen the official agy CLI sends (captured from agy 1.5.20, 2026-11-30; the
+ * full capture is in `scripts/fixtures/agy/*.json`).
  *
- * The CLI's set is fixed: adding MCP servers does not change it, and MCP traffic
- * routes through `call_mcp_tool`. Parameter names are PascalCase and the schema
- * dialect is Gemini's own, so this list is copied from the wire instead of being
- * derived from Pi's tool definitions.
+ * Twelve of the eighteen survive: the other six describe capabilities Pi has no way to
+ * serve, so declaring them would advertise a call that always fails. `AGY_TOOL_NAMES`
+ * in `agy-tool-facade.ts` is the same twelve in the same order, and a request declares
+ * only the subset whose Pi tools are present. The CLI's set is fixed — adding MCP
+ * servers does not change it, and MCP traffic routes through `call_mcp_tool`. Parameter
+ * names are PascalCase and the schema dialect is Gemini's own, so each declaration is
+ * copied from the wire instead of derived from Pi's tool definitions.
  */
 export interface AgyFunctionDeclaration {
   name: string;
@@ -159,52 +163,6 @@ export const AGY_TOOL_DECLARATIONS: readonly AgyFunctionDeclaration[] = [
     },
   },
   {
-    name: "schedule",
-    description:
-      "Schedule a one-shot timer (DurationSeconds) or a recurring cron job (CronExpression) that notifies you via Prompt. This tool call runs as a background task and returns immediately; end your turn (call no more tools) to wait for notifications. A timer with a TimerCondition is cancelled early by a matching message, which is itself your wakeup. Set IsDaemon only for a cron that should keep firing after the current task is done. Set ExactTiming only when a cron must fire at the exact wall-clock time without jitter. Use the manage_task tool to cancel active schedules, and never use a shell sleep command as a timer.",
-    parameters: {
-      type: "OBJECT",
-      properties: {
-        CronExpression: {
-          type: "STRING",
-          description:
-            "Standard 5-field cron expression for a recurring schedule (e.g. '*/5 * * * *' for every 5 minutes). Mutually exclusive with DurationSeconds.",
-        },
-        DurationSeconds: {
-          type: "INTEGER",
-          description:
-            "Seconds to wait for a one-shot timer. Mutually exclusive with CronExpression.",
-        },
-        ExactTiming: {
-          type: "BOOLEAN",
-          description:
-            "Cron only. Set true only when the user explicitly requires the schedule to fire at the exact wall-clock time without jitter. Leave false (the default) for polling, monitoring, or periodic tasks so triggers are jittered to avoid load spikes.",
-        },
-        IsDaemon: {
-          type: "BOOLEAN",
-          description:
-            "Cron only. Set true only for an independent standing job that should keep firing after the current task is done.",
-        },
-        MaxIterations: {
-          type: "INTEGER",
-          description:
-            "Cron only. Maximum number of triggers before the schedule stops; defaults to unlimited.",
-        },
-        Prompt: {
-          type: "STRING",
-          description:
-            "Message sent to you as a high-priority notification when the timer fires or the cron triggers.",
-        },
-        TimerCondition: {
-          type: "STRING",
-          description:
-            "Timer only. Cancels the timer early when a matching message arrives: 'never' (default), 'any' (any message), or a sender ID (a message from that subagent or background task).",
-        },
-      },
-      required: ["Prompt"],
-    },
-  },
-  {
     name: "invoke_subagent",
     description:
       "Launch a subagent. It runs in the background with its own prompt and sends you a message when it completes or needs guidance; there is no need to poll.\n\nGuidelines:\n* The subagent is identified by the conversationId returned; message it with the send_message tool.\n* Multiple subagents may share a type name; each still gets a unique conversationId.\n* If a task continues an existing subagent's work, message that subagent instead of launching a new one.",
@@ -238,44 +196,6 @@ export const AGY_TOOL_DECLARATIONS: readonly AgyFunctionDeclaration[] = [
         },
       },
       required: ["TypeName", "Role", "Prompt"],
-    },
-  },
-  {
-    name: "define_subagent",
-    description:
-      "Define a new subagent type that can then be invoked repeatedly. Subagents always have tools to research the codebase and to communicate with other agents.",
-    parameters: {
-      type: "OBJECT",
-      properties: {
-        Description: {
-          type: "STRING",
-          description: "What this subagent does and when it should be used.",
-          minLength: "1",
-        },
-        EnableMCPTools: {
-          type: "BOOLEAN",
-          description: "Grant access to MCP tools.",
-        },
-        EnableSubagentTools: {
-          type: "BOOLEAN",
-          description: "Grant tools to define and invoke its own subagents.",
-        },
-        EnableWriteTools: {
-          type: "BOOLEAN",
-          description: "Grant tools to create and edit files, and run commands.",
-        },
-        Name: {
-          type: "STRING",
-          description: "Unique name used to invoke the subagent.",
-          minLength: "1",
-        },
-        SystemPrompt: {
-          type: "STRING",
-          description: "System prompt for the subagent.",
-          minLength: "1",
-        },
-      },
-      required: ["Name", "Description", "SystemPrompt"],
     },
   },
   {
@@ -418,109 +338,6 @@ export const AGY_TOOL_DECLARATIONS: readonly AgyFunctionDeclaration[] = [
     },
   },
   {
-    name: "run_workflow",
-    description:
-      "Run a Python workflow script that orchestrates many agents and tool calls. Use it when the orchestration itself is code: fanning out over many independent pieces of work (files, modules, bugs, review angles), staged pipelines where each stage feeds the next, or aggregating, filtering, or cross-checking the results of many agents. Don't use it for a single delegated task; use a subagent. Read the run-workflow skill before writing a script: it documents the primitives, their arguments, and how the script runs. Unless it finishes within WaitMsBeforeAsync, the workflow runs in the background; you are notified when it ends.",
-    parameters: {
-      type: "OBJECT",
-      properties: {
-        Args: {
-          type: "OBJECT",
-          description:
-            "Optional arguments for the script, which reads them from the args dict. A workflow's Args must match the schema in its workflow.json.",
-        },
-        Cwd: {
-          type: "STRING",
-          description:
-            "Optional working directory for the script, as an absolute path. Defaults to the first workspace.",
-        },
-        Description: {
-          type: "STRING",
-          description: "Brief summary of the workflow goal.",
-        },
-        Script: {
-          type: "STRING",
-          description:
-            "Python source of the workflow script. Set exactly one of Script and ScriptPath.",
-        },
-        ScriptPath: {
-          type: "STRING",
-          description:
-            "Absolute path of a Python workflow script file. Set exactly one of Script and ScriptPath.",
-        },
-        WaitMsBeforeAsync: {
-          type: "INTEGER",
-          description:
-            "Optional. Milliseconds (up to 10000) to wait for the workflow to finish before backgrounding it; a workflow that finishes in time returns its result in this turn. 0 (the default) backgrounds it at once. Set it for quick call_tool fan-outs, not for workflows that run agents.",
-        },
-      },
-    },
-  },
-  {
-    name: "swarm",
-    description:
-      'Manage the swarm of agents working with you on the shared message board. ONLY call this tool when the user explicitly invoked `/swarm`, a skill you read explicitly instructs you to call it, or this conversation already has an active swarm. NEVER start or inspect a swarm on your own (do not call `add`, `title`, `status`, or `models` unprompted); use `invoke_subagent` for normal subagent delegation instead. Actions: `add` spawns a worker under a roster name (or `<name>-1`..`<name>-<k>` when `tasks` or `n` is set), pinned to a model, and posts `brief` on the board as an @mention of it, which is where the swarm sees its assignment -- by default a worker starts fresh and sees nothing of this conversation, so the brief must say what it owns and what done looks like; pass `fork:"<member>"` (or `"coordinator"`) to branch the new worker from that member\'s conversation history instead. `workspace:"share"` gives each worker its own working copy of your repository, for authors who edit or build at the same time as others; `"branch"` gives an isolated clone; readers and verifiers keep the default `inherit`. Briefs are public: every member can read them. `models` lists the models to choose from (`all:true` lists every model `add` accepts); with no model, a worker runs on your own model, which is what to use unless the user asks for another. `status` lists every member, the model it runs on, and its state: `waiting` is asleep on the board, costing nothing until somebody posts; `working` is somewhere in a turn; `stopped` is not loaded (e.g. after a restart) and a post naming it revives it; `killed` is gone. `model` switches a `waiting` worker (or yourself, when `name` is your own name or omitted) to another model, keeping its conversation: it is told of the switch, resumes any unfinished work on the new model, and runs on it from then on. Use it only when a worker or you run out of quota or capacity, or the user asks for another model, and say why; never `kill` and `add` instead. `kill` ends a worker PERMANENTLY and deletes its own workspace, so land its work first (uploaded for review, or its branch merged into your working copy; push to a remote only when the user asks): a killed worker cannot be revived, so use it when the work is over, never as a pause -- bringing one back means `add`ing a new worker with a new conversation. `title` names the swarm. Workers may call `status`, `models` and `add` too, to bring in helpers for their own work: the helper\'s brief is posted as you, it works in your workspace (or a share/branch of it), and should report back to you by name. A worker may `kill` only the workers it added, and `model` itself or the workers it added; killing a worker does not kill its helpers. The coordinator may `kill` any worker and `model` itself or any worker, and `title` is the coordinator\'s alone.',
-    parameters: {
-      type: "OBJECT",
-      properties: {
-        action: {
-          type: "STRING",
-          description: "What to do: status, models, add, model, kill or title.",
-          enum: ["status", "models", "add", "model", "kill", "title"],
-        },
-        all: {
-          type: "BOOLEAN",
-          description: "For models: list every model add accepts, not just the suggested ones.",
-        },
-        brief: {
-          type: "STRING",
-          description:
-            "The worker's assignment, for add: what it owns and what done looks like. Posted publicly on the board.",
-        },
-        fork: {
-          type: "STRING",
-          description:
-            'Optional roster name of an existing member (or "coordinator") whose conversation history the new worker forks from instead of starting fresh.',
-        },
-        model: {
-          type: "STRING",
-          description:
-            "Model to pin this worker to, for add and model: a model name listed by the models action, or its display name. Leave it unset to use your own model, unless the user asks for another.",
-        },
-        n: {
-          type: "INTEGER",
-          description:
-            "Optional number of homogeneous copies to spawn (<name>-1 through <name>-<n>), for add when the user explicitly asks for multiple agents sharing one role and brief. Omit (defaults to 1) to spawn a single named worker.",
-          minimum: 1,
-        },
-        name: {
-          type: "STRING",
-          description:
-            "Roster name of the worker, for add, model and kill (or base name when n > 1 or tasks is set). Worker names: lowercase, starting with a letter or digit, up to 24 of a-z, 0-9, - and _ (including any -<k> suffix); not all, coordinator or coordinator-*.",
-        },
-        tasks: {
-          type: "ARRAY",
-          description:
-            "Optional per-worker slice targets for add when spawning a sharded group (<name>-1 through <name>-<len(tasks)>), each combined with the shared brief. Omit for normal single-worker add calls.",
-          items: {
-            type: "STRING",
-          },
-        },
-        title: {
-          type: "STRING",
-          description: "A short title for the swarm, for the UI.",
-        },
-        workspace: {
-          type: "STRING",
-          description:
-            "Where each worker works, for add. inherit (default) is your own workspace. share gives each worker its own working copy of your repository; branch gives each an isolated clone. kill deletes a share or branch workspace.",
-          enum: ["inherit", "share", "branch"],
-        },
-      },
-      required: ["action"],
-    },
-  },
-  {
     name: "ask_question",
     description:
       "Ask the user one or more multiple-choice questions, e.g. to clarify requirements, and wait for the answers. Don't use it for trivial yes/no questions; ask those in plain text.",
@@ -580,38 +397,6 @@ export const AGY_TOOL_DECLARATIONS: readonly AgyFunctionDeclaration[] = [
         },
       },
       required: ["ServerName", "ToolName", "Arguments"],
-    },
-  },
-  {
-    name: "list_resources",
-    description: "Lists the available resources from an MCP server.",
-    parameters: {
-      type: "OBJECT",
-      properties: {
-        ServerName: {
-          type: "STRING",
-          description: "Name of the server to list available resources from.",
-          minLength: "1",
-        },
-      },
-      required: ["ServerName"],
-    },
-  },
-  {
-    name: "read_resource",
-    description: "Retrieves a specified resource's contents.",
-    parameters: {
-      type: "OBJECT",
-      properties: {
-        ServerName: {
-          type: "STRING",
-          description: "Name of the server to read the resource from.",
-        },
-        Uri: {
-          type: "STRING",
-          description: "Unique identifier for the resource.",
-        },
-      },
     },
   },
 ];

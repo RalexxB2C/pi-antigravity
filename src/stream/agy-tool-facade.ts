@@ -1,18 +1,17 @@
 /**
- * The tool namespace the official agy CLI declares.
+ * The tool namespace the official agy CLI declares, minus the names whose capability
+ * this provider has no way to serve.
  *
- * A captured agy 1.5.20 turn declares fifteen fixed names
- * (`read_file` … `ask_question`, in that order). The three MCP names below are
- * agy's own (`call_mcp_tool`, `list_resources`, `read_resource`): the CLI emits
- * them when MCP servers are configured, which is also why this client always
- * declares them — Pi tools without an agy equivalent need a carrier, and a
- * different name would be a namespace no agy build has ever sent.
+ * A captured agy 1.5.20 turn declares eighteen fixed names; six are dropped because
+ * nothing in Pi can carry them (listed in `docs/adr/0001-dynamic-tool-declaration-mask.md`
+ * and in the round 2 parity report). Declaring a name the model cannot reach is an
+ * invitation into a dead end, and the prompt renders one line per declared name, so a
+ * stale entry would advertise a tool call that always fails.
  *
- * The declarations themselves are copied verbatim into
- * `agy-tool-declarations.ts`. This module maps between that namespace and Pi's
- * tools in both directions: an incoming `functionCall` is translated to the Pi
- * tool plus arguments it means, and a Pi call that must be rendered back onto the
- * wire is translated to the agy name plus PascalCase arguments.
+ * The twelve that remain are all served: six map straight onto a Pi tool, five onto a
+ * capability Pi does ship under another name, and `call_mcp_tool` is the carrier for
+ * every other Pi tool. A name is only declared when the Pi tool behind it is present
+ * on the request, so a partial installation sends a shorter list.
  */
 export const AGY_TOOL_NAMES = [
   "read_file",
@@ -20,19 +19,13 @@ export const AGY_TOOL_NAMES = [
   "manage_task",
   "update_steps",
   "send_message",
-  "schedule",
   "invoke_subagent",
-  "define_subagent",
   "manage_subagents",
   "write_file",
   "edit_file",
   "search_web",
-  "run_workflow",
-  "swarm",
   "ask_question",
   "call_mcp_tool",
-  "list_resources",
-  "read_resource",
 ] as const;
 
 export type AgyToolName = (typeof AGY_TOOL_NAMES)[number];
@@ -65,11 +58,75 @@ const PI_BY_AGY: Record<string, string> = {
   // agy's name onto that one would send the model's searches to the wrong backend.
   search_web: "google_search",
   ask_question: "ask_user_question",
+  // agy's four agent and task names each stand for a capability Pi ships under a
+  // different name. The mapping is deliberately one-sided where Pi has fewer tools
+  // than agy: `update_steps` and `manage_task` both reach a single Pi tool, and
+  // `manage_subagents` and `invoke_subagent` both reach `subagent`.
+  update_steps: "todo",
+  manage_task: "tmux_jobs",
+  send_message: "intercom",
+  manage_subagents: "subagent",
+  invoke_subagent: "subagent",
 };
 
-const AGY_BY_PI = new Map(
-  Object.entries(PI_BY_AGY).map(([agyName, piName]) => [piName, agyName] as const),
-);
+/**
+ * The reverse direction needs the same argument-based choice as the forward one: a Pi
+ * `subagent` call that stops a child is agy's control name, not its spawn name.
+ */
+const AGY_NAME_BY_ARGS: Record<string, (args: Record<string, unknown>) => string | undefined> = {
+  subagent: (args) => (asString(args.action) === "stop" ? "manage_subagents" : undefined),
+};
+
+/**
+ * One agy name can stand for more than one Pi tool, and the arguments decide which.
+ * `manage_task` is the only such name: starting a task is `tmux_run`, while listing,
+ * reading or stopping one is `tmux_jobs`.
+ */
+const PI_NAME_BY_ARGS: Record<string, (args: Record<string, unknown>) => string | undefined> = {
+  manage_task: (args) => (asString(args.Action) === "send_input" ? "tmux_run" : "tmux_jobs"),
+};
+
+/**
+ * Which Pi tools, when present on the request, make an agy name serveable. Every listed
+ * tool must be present: `manage_task` picks between `tmux_run` and `tmux_jobs` from its
+ * arguments, so an installation with only one of them could declare a name whose chosen
+ * target is missing. `call_mcp_tool` is absent on purpose: the carrier serves any Pi tool,
+ * so it is always declared.
+ */
+const SERVED_BY: Record<string, readonly string[]> = {
+  read_file: ["read"],
+  write_file: ["write"],
+  edit_file: ["edit"],
+  run_command: ["bash"],
+  search_web: ["google_search"],
+  ask_question: ["ask_user_question"],
+  update_steps: ["todo"],
+  manage_task: ["tmux_run", "tmux_jobs"],
+  send_message: ["intercom"],
+  invoke_subagent: ["subagent"],
+  manage_subagents: ["subagent"],
+};
+
+/**
+ * The declaration mask: the agy names this request can actually serve, in wire order.
+ * A missing Pi tool drops its agy name rather than declaring a tool that would fail.
+ */
+export function servedAgyToolNames(piToolNames: Iterable<string>): AgyToolName[] {
+  const present = new Set(piToolNames);
+  return AGY_TOOL_NAMES.filter((name) => {
+    const needed = SERVED_BY[name];
+    if (!needed) return true;
+    return needed.every((piName) => present.has(piName));
+  });
+}
+
+const AGY_BY_PI = new Map<string, string>([
+  ...Object.entries(PI_BY_AGY).map(([agyName, piName]) => [piName, agyName] as const),
+  // Two Pi tools can reach one agy name, and the derived map keeps only one of them.
+  // Both are named here so the reverse direction covers every Pi tool it serves.
+  ["tmux_run", "manage_task"],
+  ["subagent", "invoke_subagent"],
+]);
 
 /** Whether the fixed agy namespace replaces Pi's own declarations on the wire. */
 export function isToolFacadeEnabled(): boolean {
@@ -89,7 +146,7 @@ export function agyNameFor(piName: string): string {
  */
 export function toAgyCall(name: string, args: unknown): { name: string; args: unknown } {
   if (!isToolFacadeEnabled()) return { name, args };
-  const agyName = AGY_BY_PI.get(name);
+  const agyName = AGY_NAME_BY_ARGS[name]?.(isRecord(args) ? args : {}) ?? AGY_BY_PI.get(name);
   if (agyName && isRecord(args)) {
     const converted = TO_AGY_ARGS[agyName]?.(args);
     if (converted) return { name: agyName, args: converted };
@@ -112,7 +169,7 @@ export function toPiCall(name: string, args: unknown): { name: string; args: unk
     if (!toolName) return undefined;
     return { name: toolName, args: isRecord(args.Arguments) ? args.Arguments : {} };
   }
-  const piName = PI_BY_AGY[name];
+  const piName = PI_NAME_BY_ARGS[name]?.(isRecord(args) ? args : {}) ?? PI_BY_AGY[name];
   if (!piName) return undefined;
   if (!isRecord(args)) return { name: piName, args };
   const converted = TO_PI_ARGS[name]?.(args);
@@ -143,8 +200,67 @@ const TO_PI_ARGS: Record<string, (args: Record<string, unknown>) => Record<strin
     if (timeout !== undefined) out.timeout = timeout;
     return out;
   },
-  // agy declares only a query and a domain hint; the grounding tool has no domain knob.
-  search_web: (args) => ({ query: asString(args.query) }),
+  // agy declares only a query and a domain hint; the grounding tool has no domain knob,
+  // so a domain becomes the `site:` operator agy appends to the query text.
+  search_web: (args) => {
+    const query = asString(args.query);
+    const domain = asString(args.domain).trim();
+    return { query: domain ? `${query} site:${domain}`.trim() : query };
+  },
+  update_steps: (args) => {
+    // Pi's todo tool takes one item per call, so the step the model is working on is
+    // the one that becomes the todo; a whole checklist has no Pi carrier.
+    const steps = Array.isArray(args.steps) ? args.steps.filter(isRecord) : [];
+    const current =
+      steps.find((step) => step.status === "in_progress") ??
+      steps.find((step) => step.status === "pending") ??
+      steps[0];
+    const status = asString(current?.status);
+    return {
+      action: "create",
+      title: asString(current?.title),
+      ...(status ? { status: status === "in_progress" ? "in_progress" : status } : {}),
+    };
+  },
+  manage_task: (args) => {
+    const action = asString(args.Action);
+    const taskId = asString(args.TaskId);
+    // shortcut: agy's background tasks accept input; tmux_run only starts a command,
+    // so `send_input` runs its text as a command in a job named by TaskId.
+    if (action === "send_input") {
+      return { name: taskId, command: asString(args.Input) };
+    }
+    if (action === "kill") return { action: "stop", ids: taskId ? [taskId] : [] };
+    if (action === "status") return { action: "output", ids: taskId ? [taskId] : [] };
+    return { action: "list" };
+  },
+  send_message: (args) => ({
+    action: "send",
+    to: asString(args.Recipient),
+    message: asString(args.Message),
+  }),
+  invoke_subagent: (args) => {
+    const out: Record<string, unknown> = {
+      agent: asString(args.TypeName),
+      task: asString(args.Prompt),
+    };
+    // agy's `Workspace` is a mode, not a path: `inherit` (the default) means the parent's
+    // workspace, and only the two isolated modes need a flag here. Sending the mode name
+    // as `cwd` would hand the subagent tool a directory that cannot exist.
+    const workspace = asString(args.Workspace);
+    if (workspace === "branch" || workspace === "share") out.worktree = true;
+    // agy's `flash_lite|flash|pro` are its own names for a model tier, and Pi has no id
+    // behind them. Passing one through makes the subagent tool reject it with its valid
+    // choices, which is the explicit error the model needs — not a silent substitution.
+    const model = asString(args.Model);
+    if (model && model !== "inherit") out.model = model;
+    return out;
+  },
+  manage_subagents: (args) => {
+    const ids = Array.isArray(args.ConversationIds) ? args.ConversationIds.map(String) : [];
+    if (asString(args.Action) === "list") return { action: "list" };
+    return { action: "stop", ...(ids.length === 1 ? { id: ids[0] } : {}) };
+  },
 };
 
 /** Pi arguments → agy arguments, for calls replayed onto the wire. */
@@ -189,6 +305,36 @@ const TO_AGY_ARGS: Record<
   },
   ask_question: (args) =>
     Array.isArray(args.questions) ? { questions: args.questions } : undefined,
+  update_steps: (args) => ({
+    steps: [
+      {
+        title: asString(args.title),
+        status: asString(args.status) || "in_progress",
+      },
+    ],
+  }),
+  manage_task: (args) => {
+    const action = asString(args.action);
+    const firstId = Array.isArray(args.ids) ? String(args.ids[0] ?? "") : "";
+    if (action === "stop") return { Action: "kill", TaskId: firstId };
+    if (action === "output" || action === "wait") return { Action: "status", TaskId: firstId };
+    if (action === "run") {
+      return { Action: "send_input", TaskId: asString(args.name), Input: asString(args.command) };
+    }
+    return { Action: "list" };
+  },
+  send_message: (args) => ({ Recipient: asString(args.to), Message: asString(args.message) }),
+  invoke_subagent: (args) => ({
+    TypeName: asString(args.agent),
+    Role: asString(args.role) || asString(args.agent),
+    Prompt: asString(args.task),
+    ...(asString(args.model) ? { Model: asString(args.model) } : {}),
+    ...(asString(args.cwd) ? { Workspace: asString(args.cwd) } : {}),
+  }),
+  manage_subagents: (args) => ({
+    Action: asString(args.action) === "list" ? "list" : "kill",
+    ...(asString(args.id) ? { ConversationIds: [asString(args.id)] } : {}),
+  }),
 };
 
 function asString(value: unknown): string {

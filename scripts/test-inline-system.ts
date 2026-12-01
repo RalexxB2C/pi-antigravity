@@ -217,10 +217,11 @@ try {
     { text: `${SYSTEM_TEXT}\n\n${ANTIGRAVITY_NO_PREAMBLE_INSTRUCTION}` },
     "prompt text preserved verbatim, guard folded in after it",
   );
-  assert.deepEqual(
-    firstTurn?.parts[1],
-    { text: "<USER_REQUEST>\nhello\n</USER_REQUEST>" },
-    "user text follows the prompt, wrapped the way agy wraps it",
+  const userPart = firstTurn?.parts[1];
+  assert.match(
+    userPart && "text" in userPart ? userPart.text : "",
+    /^<USER_REQUEST>\nhello\n<\/USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}\.\n<\/ADDITIONAL_METADATA>$/,
+    "user text follows the prompt, wrapped the way agy wraps it, with the local time appended",
   );
 
   // Inline path must still carry tools, so tool calls keep working.

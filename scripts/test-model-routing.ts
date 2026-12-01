@@ -47,7 +47,8 @@ function fail(message: string): never {
 function unwrapUserRequest(value: unknown): string {
   return JSON.stringify(value)
     .replaceAll("<USER_REQUEST>\\n", "")
-    .replaceAll("\\n</USER_REQUEST>", "");
+    .replaceAll("\\n</USER_REQUEST>", "")
+    .replace(/\\n<ADDITIONAL_METADATA>\\n[^"]*?\\n<\/ADDITIONAL_METADATA>/g, "");
 }
 
 /** Every text part the model reads: the system instruction plus all of `contents`. */
@@ -1084,8 +1085,10 @@ const claudeReq = buildRequest(
   { reasoning: "high" },
   "claude-sonnet-4-6",
 );
-assert.equal(claudeReq.request.generationConfig?.thinkingConfig?.thinkingLevel, "HIGH");
-assert.equal(claudeReq.request.generationConfig?.thinkingConfig?.thinkingBudget, undefined);
+// Claude takes a budget, not a level: the level is accepted but yields no thoughts
+// (`docs/agy-claude-thinking-probe.md`), and 1024 is what agy sends at every effort.
+assert.equal(claudeReq.request.generationConfig?.thinkingConfig?.thinkingBudget, 1024);
+assert.equal(claudeReq.request.generationConfig?.thinkingConfig?.thinkingLevel, undefined);
 assert.equal(claudeReq.request.generationConfig?.thinkingConfig?.includeThoughts, true);
 
 const crossProviderOverride = buildRequest(
@@ -1096,9 +1099,13 @@ const crossProviderOverride = buildRequest(
   "claude-sonnet-4-6",
 );
 assert.equal(
-  crossProviderOverride.request.generationConfig?.thinkingConfig?.thinkingLevel,
-  "HIGH",
+  crossProviderOverride.request.generationConfig?.thinkingConfig?.thinkingBudget,
+  1024,
   "thinking configuration follows the effective runtime override",
+);
+assert.equal(
+  crossProviderOverride.request.generationConfig?.thinkingConfig?.thinkingLevel,
+  undefined,
 );
 
 const gptOssOverrideModel = { ...model, id: "gpt-oss-120b", maxTokens: 32768 };

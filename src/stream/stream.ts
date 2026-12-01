@@ -88,9 +88,11 @@ import {
 } from "../types/types.js";
 import { toAgyToolName, toPiToolName } from "./tool-names.js";
 import {
+  AGY_TOOL_NAMES,
   CALL_MCP_TOOL,
   agyNameFor,
   isToolFacadeEnabled,
+  servedAgyToolNames,
   toAgyCall,
   toPiCall,
 } from "./agy-tool-facade.js";
@@ -100,6 +102,7 @@ import {
   antigravityEnv,
   antigravityRequestEnvelope,
   isRecord,
+  localIsoTimestamp,
   orderRequestKeys,
   resolveSessionTrajectory,
   sanitizeText,
@@ -332,6 +335,29 @@ function withoutSkillBlocks(text: string): string {
   return text.replace(SKILL_BLOCK_PATTERN, "");
 }
 
+/**
+ * agy appends the host's local time to the same part as `<USER_REQUEST>`, so the
+ * model can answer time questions without a tool call. Only a real user turn gets
+ * it: a `toolResult` turn is not the human speaking.
+ */
+function withAdditionalMetadata(
+  parts: Array<GeminiTextPart | GeminiInlineDataPart>,
+): Array<GeminiTextPart | GeminiInlineDataPart> {
+  const metadata =
+    "\n<ADDITIONAL_METADATA>\n" +
+    `The current local time is: ${localIsoTimestamp()}.\n` +
+    "</ADDITIONAL_METADATA>";
+  for (let index = parts.length - 1; index >= 0; index -= 1) {
+    const part = parts[index];
+    if (!part || !("text" in part) || !part.text.trim()) continue;
+    const enriched = `${part.text}${metadata}`;
+    return parts.map((candidate, at) =>
+      at === index ? { ...candidate, text: enriched } : candidate,
+    );
+  }
+  return parts;
+}
+
 function asTextParts(content: unknown): Array<GeminiTextPart | GeminiInlineDataPart> {
   const textPart = (text: string): GeminiTextPart[] => {
     const userText = withoutSkillBlocks(text);
@@ -399,14 +425,20 @@ function convertMessagesWithMetadata(
   const requiresSig = geminiRequiresThoughtSignature(runtimeModel);
   const droppedToolCallIds = new Map<string, string>();
   const droppedEmptyToolCalls = new Map<string, string[]>();
+  // A replayed call can leave under a name its static reverse map does not produce
+  // (`subagent` stop -> `manage_subagents`), and the response must carry that same name,
+  // so remember what each call actually went out as.
+  const outgoingNameByCallId = new Map<string, string>();
   for (const msg of context.messages) {
     if ((msg.role as string) === "system") continue;
     if (msg.role === "user") {
       // agy wraps the human's request; its identity block promises exactly these tags.
-      const parts = asTextParts(msg.content).map((part) =>
-        "text" in part && part.text.trim()
-          ? { ...part, text: `<USER_REQUEST>\n${part.text}\n</USER_REQUEST>` }
-          : part,
+      const parts = withAdditionalMetadata(
+        asTextParts(msg.content).map((part) =>
+          "text" in part && part.text.trim()
+            ? { ...part, text: `<USER_REQUEST>\n${part.text}\n</USER_REQUEST>` }
+            : part,
+        ),
       );
       appendTurn(contents, GeminiRole.User, parts);
     } else if (msg.role === "assistant") {
@@ -470,6 +502,7 @@ function convertMessagesWithMetadata(
             if (rawId) droppedToolCallIds.delete(rawId);
             else droppedEmptyToolCalls.delete(block.name);
             const outgoing = toAgyCall(block.name, block.arguments ?? {});
+            if (rawId) outgoingNameByCallId.set(rawId, outgoing.name);
             parts.push({
               functionCall: {
                 name: outgoing.name,
@@ -538,7 +571,7 @@ function convertMessagesWithMetadata(
       } else {
         const part: GeminiFunctionResponsePart = {
           functionResponse: {
-            name: outgoingToolName(msg.toolName),
+            name: outgoingNameByCallId.get(msg.toolCallId || "") ?? outgoingToolName(msg.toolName),
             response: msg.isError ? { error: responseText } : { output: responseText },
             ...(toolCallIdNeeded(model.id, runtimeModel)
               ? { id: sanitizeToolCallId(msg.toolCallId || "", msg.toolName) }
@@ -1012,15 +1045,21 @@ function normalizeCustomToolSchema(schema: unknown): unknown {
  */
 export function convertTools(
   tools: Tool[] | undefined,
+  agyNames: readonly string[] = AGY_TOOL_NAMES,
 ): { functionDeclarations: GeminiFunctionDeclaration[] }[] | undefined {
   if (!tools?.length) return undefined;
 
   if (isToolFacadeEnabled()) {
     // agy sends one fixed declaration set, so Pi's tool list never reaches the wire.
+    // The set shrinks to the names this request can serve: declaring a tool whose Pi
+    // tool is absent only invites a call that must fail.
     setLastToolSchemaWarnings(undefined);
+    const served = new Set(agyNames);
     return [
       {
-        functionDeclarations: AGY_TOOL_DECLARATIONS.map((declaration) => ({
+        functionDeclarations: AGY_TOOL_DECLARATIONS.filter((declaration) =>
+          served.has(declaration.name),
+        ).map((declaration) => ({
           name: declaration.name,
           description: declaration.description,
           parameters: declaration.parameters,
@@ -1216,6 +1255,9 @@ export function buildRequest(
   // conversation the envelope carries.
   const trajectory = resolveSessionTrajectory(context, options.sessionId);
   const declaredTools = resolveCurrentTools(context);
+  // The mask: names whose Pi tool is on this request. Both the prose list and the wire
+  // declarations come from it, so the two cannot disagree.
+  const servedToolNames = servedAgyToolNames((declaredTools ?? []).map((tool) => tool.name));
   const systemParts = systemPromptText
     ? [{ text: sanitizeText(systemPromptText) }]
     : [{ text: sanitizeSystemPrompt(ANTIGRAVITY_SYSTEM_INSTRUCTION) }];
@@ -1240,6 +1282,7 @@ export function buildRequest(
           appDataDirectory: runtimeInfo.appDataDirectory,
           artifactDirectory: runtimeInfo.artifactDirectory,
           conversationId: trajectory.conversationId,
+          toolNames: servedToolNames,
         }),
       ),
     });
@@ -1294,7 +1337,7 @@ export function buildRequest(
   if (thinking) generationConfig.thinkingConfig = thinking;
   if (Object.keys(generationConfig).length) request.generationConfig = generationConfig;
 
-  const tools = convertTools(declaredTools);
+  const tools = convertTools(declaredTools, servedToolNames);
   if (tools) {
     request.tools = tools;
   }
@@ -1643,9 +1686,10 @@ export function streamStallTimeoutMs(): number {
  * cover about 90 s of contention, because the reference Antigravity CLI rides the
  * same shared pool for roughly three minutes before it gives up.
  */
-const CAPACITY_BACKOFF_DEFAULT_MS = [3_000, 8_000, 15_000, 25_000, 40_000] as const;
+const CAPACITY_BACKOFF_DEFAULT_MS = [4_000, 8_000, 15_000, 25_000, 40_000] as const;
 
-function capacityBackoffSchedule(): number[] {
+/** The ladder the capacity retry walks; exported so the first step is assertable. */
+export function capacityBackoffSchedule(): number[] {
   const raw = antigravityEnv("CAPACITY_BACKOFF_MS")?.trim();
   if (!raw) return [...CAPACITY_BACKOFF_DEFAULT_MS];
   const parsed = raw
@@ -1663,8 +1707,8 @@ export function capacityAttemptLimit(): number {
 }
 
 function capacityBackoffMs(attempt: number): number {
-  const schedule = capacityBackoffSchedule();
-  const base = schedule[Math.min(attempt - 1, schedule.length - 1)] ?? 0;
+  const ladder = capacityBackoffSchedule();
+  const base = ladder[Math.min(attempt - 1, ladder.length - 1)] ?? 0;
   // Jitter keeps sessions sharing one quota pool from retrying in lockstep.
   return Math.round(base * (0.9 + Math.random() * 0.2));
 }
@@ -1673,6 +1717,14 @@ function capacityBackoffMs(attempt: number): number {
 export function isCapacityFailure(status: number | undefined, text: string): boolean {
   if (status === 429) return isGenericResourceExhausted(text);
   if (status === 503) return /no capacity available/i.test(text);
+  // A 500 is the endpoint's catch-all. agy retries a bare one (`capErr500`), and with no
+  // body there is no verdict to act on, so it stays retryable. A 500 that spells out its
+  // own diagnosis is the backend rejecting this request: the ladder would only add minutes
+  // to the same failure.
+  if (status === 500) {
+    if (text.trim() === "") return true;
+    return /internal error|unavailable|backend|overloaded|try again|timed out/i.test(text);
+  }
   return false;
 }
 

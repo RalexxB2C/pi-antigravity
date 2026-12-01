@@ -81,6 +81,8 @@ export interface AgyPromptInput {
   appDataDirectory: string;
   artifactDirectory: string;
   conversationId?: string;
+  /** Names this request declares. Omitted keeps the full served set. */
+  toolNames?: readonly AgyToolName[];
 }
 
 /**
@@ -206,29 +208,24 @@ function neutralizeIdentifiers(text: string): string {
 const AGY_TOOL_LINES: Record<AgyToolName, string> = {
   read_file: "read a file's contents",
   run_command: "run a shell command (search, grep, build, test, and file listing go here)",
-  manage_task: "keep a task list for multi-step work",
+  manage_task: "list, read, start, or stop a background task",
   update_steps: "publish a step plan for a long task",
   send_message: "send a message to a peer session",
-  schedule: "schedule a recurring or delayed task",
   invoke_subagent: "run a child agent for a scoped piece of work",
-  define_subagent: "define a reusable child agent",
-  manage_subagents: "list, steer, or stop child agents",
+  manage_subagents: "list or stop child agents",
   write_file: "create or overwrite a file",
   edit_file: "apply a targeted edit to an existing file",
   search_web: "search the web and read a page",
-  run_workflow: "run a multi-agent workflow",
-  swarm: "fan work out across several agents",
   ask_question: "ask the user a structured question and wait",
   call_mcp_tool: "call any other tool exposed through MCP",
-  list_resources: "list MCP resources",
-  read_resource: "read an MCP resource",
 };
 
-function renderToolLines(): string {
+/** One line per name the request actually declares, so prose and wire cannot drift. */
+function renderToolLines(names: readonly AgyToolName[]): string {
   return [
     "You have these tools. Call a tool by emitting a real functionCall; never " +
       "simulate a call or its result in text.",
-    ...AGY_TOOL_NAMES.map((name) => `- ${name}: ${AGY_TOOL_LINES[name]}`),
+    ...names.map((name) => `- ${name}: ${AGY_TOOL_LINES[name]}`),
   ].join("\n");
 }
 
@@ -290,7 +287,7 @@ export function buildAgySystemPrompt(input: AgyPromptInput): string {
     AGY_IDENTITY_OPENER,
     AGY_USER_LINE,
     neutral(preamble).replace(/\n{3,}/g, "\n\n"),
-    renderToolLines(),
+    renderToolLines(input.toolNames ?? AGY_TOOL_NAMES),
     // Pi's own tool section still carries per-tool rules we must not drop; it is
     // appended after the declaration list instead of replacing it.
     tools ? neutral(tools) : undefined,

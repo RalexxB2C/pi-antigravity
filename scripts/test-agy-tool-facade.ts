@@ -1,7 +1,7 @@
 /**
- * The agy tool facade: the wire carries the CLI's own 18 declarations verbatim,
- * calls are translated both ways, and every Pi tool stays reachable through
- * `call_mcp_tool`.
+ * The agy tool facade: the wire carries agy's own declaration shapes for the twelve names
+ * this provider can serve, calls are translated both ways, every Pi tool stays reachable
+ * through `call_mcp_tool`, and a name is only declared when its Pi tool is on the request.
  */
 import assert from "node:assert/strict";
 import {
@@ -9,6 +9,7 @@ import {
   CALL_MCP_TOOL,
   agyNameFor,
   isToolFacadeEnabled,
+  servedAgyToolNames,
   toAgyCall,
   toPiCall,
 } from "../src/stream/agy-tool-facade.js";
@@ -31,15 +32,32 @@ function fakeTool(name: string, description = `${name} tool`) {
   };
 }
 
-function declaredNames(tools: unknown[]): string[] {
-  const converted = convertTools(tools as never) ?? [];
+/** The Pi tools a full installation exposes, one per served agy name. */
+const FULL_INSTALL = [
+  "read",
+  "write",
+  "edit",
+  "bash",
+  "google_search",
+  "ask_user_question",
+  "todo",
+  "tmux_run",
+  "tmux_jobs",
+  "intercom",
+  "subagent",
+];
+
+function declaredNames(tools: unknown[], agyNames?: readonly string[]): string[] {
+  const converted = convertTools(tools as never, agyNames) ?? [];
   return converted.flatMap((group) => group.functionDeclarations.map((decl) => decl.name));
 }
 
 testAgyNamespaceIsFixed();
+testDeclarationMaskFollowsTheToolList();
 testDeclarationsAreTheCliSet();
 testArgumentsTranslateToPi();
 testArgumentsTranslateToAgy();
+testRenamedCapabilitiesTranslate();
 testEveryPiToolStaysReachable();
 testRoundTripThroughTheGenericCarrier();
 testSearchMapsToTheGroundingTool();
@@ -47,21 +65,45 @@ testRequestFieldOrderMatchesTheCli();
 testFacadeCanBeTurnedOff();
 restoreEnv();
 
-console.log("agy tool facade: fixed declarations, argument translation, and opt-out passed");
+console.log("agy tool facade: masked declarations, argument translation, and opt-out passed");
 
 function testAgyNamespaceIsFixed(): void {
-  assert.equal(AGY_TOOL_NAMES.length, 18);
-  assert.equal(new Set(AGY_TOOL_NAMES).size, 18);
-  for (const name of ["read_file", "run_command", "call_mcp_tool", "swarm"]) {
+  assert.equal(AGY_TOOL_NAMES.length, 12);
+  assert.equal(new Set(AGY_TOOL_NAMES).size, 12);
+  for (const name of ["read_file", "run_command", "call_mcp_tool", "invoke_subagent"]) {
     assert.ok((AGY_TOOL_NAMES as readonly string[]).includes(name), `${name} is in the agy set`);
+  }
+  // The names nothing in Pi can carry are gone: declaring one advertises a dead end.
+  for (const name of [
+    "schedule",
+    "define_subagent",
+    "run_workflow",
+    "swarm",
+    "list_resources",
+    "read_resource",
+  ]) {
+    assert.ok(!(AGY_TOOL_NAMES as readonly string[]).includes(name), `${name} is not declared`);
   }
   assert.ok(isToolFacadeEnabled(), "the facade is on by default");
 }
 
-function testDeclarationsAreTheCliSet(): void {
-  const names = declaredNames([fakeTool("read"), fakeTool("bash"), fakeTool("wiki_search")]);
+function testDeclarationMaskFollowsTheToolList(): void {
+  // A full installation serves every name agy declares.
+  assert.deepEqual(servedAgyToolNames(FULL_INSTALL), AGY_TOOL_NAMES);
+  // A partial one serves only what it has, and the carrier is always there.
+  assert.deepEqual(servedAgyToolNames(["read"]), ["read_file", "call_mcp_tool"]);
+  assert.deepEqual(servedAgyToolNames([]), ["call_mcp_tool"]);
+  // `manage_task` picks between the two task tools from its arguments, so both have to be
+  // present: with one of them the declared name could route to a tool the request lacks.
+  assert.ok(!servedAgyToolNames(["tmux_jobs"]).includes("manage_task"));
+  assert.ok(!servedAgyToolNames(["tmux_run"]).includes("manage_task"));
+  assert.ok(servedAgyToolNames(["tmux_run", "tmux_jobs"]).includes("manage_task"));
+  assert.ok(!servedAgyToolNames(["read"]).includes("manage_task"));
+}
 
-  // Pi's own list never reaches the wire: the CLI set is sent verbatim.
+function testDeclarationsAreTheCliSet(): void {
+  // Pi's own list never reaches the wire: agy's declarations are sent instead.
+  const names = declaredNames(FULL_INSTALL.map((name) => fakeTool(name)));
   assert.deepEqual(names, AGY_TOOL_NAMES);
   assert.deepEqual(
     AGY_TOOL_DECLARATIONS.map((declaration) => declaration.name),
@@ -72,6 +114,16 @@ function testDeclarationsAreTheCliSet(): void {
   // agy speaks PascalCase parameter names, not Pi's.
   assert.ok("Path" in (readFile.parameters.properties as Record<string, unknown>));
   assert.equal(readFile.parameters.type, "OBJECT");
+
+  // A Pi tool with no agy counterpart still arrives, and nothing beyond the mask is sent.
+  const partial = [fakeTool("read"), fakeTool("wiki_search")];
+  assert.deepEqual(
+    declaredNames(
+      partial,
+      servedAgyToolNames(partial.map((tool) => tool.name)),
+    ),
+    ["read_file", "call_mcp_tool"],
+  );
 }
 
 function testArgumentsTranslateToPi(): void {
@@ -119,6 +171,78 @@ function testArgumentsTranslateToAgy(): void {
   );
 }
 
+function testRenamedCapabilitiesTranslate(): void {
+  // The five names whose capability Pi ships under another name. Each side is checked
+  // because a mapping that only works one way would silently drop a call.
+  assert.deepEqual(toPiCall("update_steps", { steps: [{ title: "plan", status: "in_progress" }] }), {
+    name: "todo",
+    args: { action: "create", title: "plan", status: "in_progress" },
+  });
+  assert.deepEqual(toPiCall("send_message", { Recipient: "peer", Message: "hi" }), {
+    name: "intercom",
+    args: { action: "send", to: "peer", message: "hi" },
+  });
+  // The arguments decide which of the two task tools serves the name.
+  assert.deepEqual(toPiCall("manage_task", { Action: "list" }), {
+    name: "tmux_jobs",
+    args: { action: "list" },
+  });
+  assert.deepEqual(toPiCall("manage_task", { Action: "kill", TaskId: "job" }), {
+    name: "tmux_jobs",
+    args: { action: "stop", ids: ["job"] },
+  });
+  assert.equal(toPiCall("manage_task", { Action: "send_input", TaskId: "t", Input: "ls" })?.name, "tmux_run");
+
+  // agy's model tiers are not Pi model ids: the name reaches the subagent tool so it
+  // answers with its valid choices instead of a silent substitution.
+  assert.deepEqual(toPiCall("invoke_subagent", { TypeName: "explore", Prompt: "look" }), {
+    name: "subagent",
+    args: { agent: "explore", task: "look" },
+  });
+  assert.deepEqual(
+    toPiCall("invoke_subagent", {
+      TypeName: "explore",
+      Prompt: "look",
+      Model: "flash_lite",
+      Workspace: "inherit",
+    }),
+    { name: "subagent", args: { agent: "explore", task: "look", model: "flash_lite" } },
+  );
+  // `Workspace` is a mode, not a path: the isolated modes ask for a worktree, and the
+  // mode name never reaches `cwd` (which would name a directory that cannot exist).
+  for (const workspace of ["branch", "share"]) {
+    assert.deepEqual(
+      toPiCall("invoke_subagent", { TypeName: "explore", Prompt: "look", Workspace: workspace }),
+      { name: "subagent", args: { agent: "explore", task: "look", worktree: true } },
+    );
+  }
+  assert.deepEqual(toPiCall("manage_subagents", { Action: "kill", ConversationIds: ["c1"] }), {
+    name: "subagent",
+    args: { action: "stop", id: "c1" },
+  });
+
+  assert.deepEqual(toAgyCall("todo", { title: "plan", status: "in_progress" }), {
+    name: "update_steps",
+    args: { steps: [{ title: "plan", status: "in_progress" }] },
+  });
+  assert.deepEqual(toAgyCall("intercom", { action: "send", to: "peer", message: "hi" }), {
+    name: "send_message",
+    args: { Recipient: "peer", Message: "hi" },
+  });
+  assert.deepEqual(toAgyCall("tmux_jobs", { action: "stop", ids: ["job"] }), {
+    name: "manage_task",
+    args: { Action: "kill", TaskId: "job" },
+  });
+  assert.deepEqual(toAgyCall("subagent", { agent: "explore", task: "look" }), {
+    name: "invoke_subagent",
+    args: { TypeName: "explore", Role: "explore", Prompt: "look" },
+  });
+  // The reverse map is single-valued, so one Pi tool names one agy tool.
+  assert.equal(agyNameFor("subagent"), "invoke_subagent");
+  assert.equal(agyNameFor("tmux_run"), "manage_task");
+  assert.equal(agyNameFor("todo"), "update_steps");
+}
+
 function testEveryPiToolStaysReachable(): void {
   // A tool without an agy equivalent still has to arrive, under the generic carrier.
   const outgoing = toAgyCall("wiki_search", { query: "wire shape" });
@@ -144,8 +268,7 @@ function testRoundTripThroughTheGenericCarrier(): void {
   assert.equal(toPiCall(CALL_MCP_TOOL, { ServerName: "pi" }), undefined);
   // An agy declaration with no Pi handler stays unresolved rather than running
   // some other tool with the model's arguments.
-  assert.equal(toPiCall("swarm", {}), undefined);
-  assert.equal(toPiCall("update_steps", { steps: [] }), undefined);
+  assert.equal(toPiCall("run_workflow", {}), undefined);
 }
 
 function testSearchMapsToTheGroundingTool(): void {
@@ -155,6 +278,12 @@ function testSearchMapsToTheGroundingTool(): void {
   assert.deepEqual(toPiCall("search_web", { query: "bitcoin" }), {
     name: "google_search",
     args: { query: "bitcoin" },
+  });
+  // agy's domain hint has no slot in the grounding tool, so it becomes the operator
+  // the query carries.
+  assert.deepEqual(toPiCall("search_web", { query: "prices", domain: "example.com" }), {
+    name: "google_search",
+    args: { query: "prices site:example.com" },
   });
   assert.equal(agyNameFor("google_search"), "search_web");
   assert.deepEqual(toAgyCall("google_search", { query: "bitcoin" }), {
@@ -197,8 +326,7 @@ function testRequestFieldOrderMatchesTheCli(): void {
 function testFacadeCanBeTurnedOff(): void {
   process.env.ANTIGRAVITY_TOOL_FACADE = "0";
   const names = declaredNames([fakeTool("read"), fakeTool("grep")]);
-  assert.deepEqual(names, ["read_file", "grep"]);
-  assert.deepEqual(toAgyCall("wiki_search", { query: "q" }), {
+  assert.deepEqual(names, ["read_file", "grep"]);  assert.deepEqual(toAgyCall("wiki_search", { query: "q" }), {
     name: "wiki_search",
     args: { query: "q" },
   });
