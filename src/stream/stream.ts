@@ -121,6 +121,12 @@ export const ANTIGRAVITY_NO_PREAMBLE_INSTRUCTION =
 
 const CONTINUATION_TEXT = "Continue the active task using the available instructions and context.";
 const PLACEHOLDER_SYSTEM_TURN_TEXT = "Apply the active system instructions.";
+/**
+ * A skill-only turn loses its text to the system prompt, so the injected turn has
+ * to name the task: with a bare placeholder the model sees a skill catalogue and
+ * answers that no request arrived.
+ */
+const SKILL_ACTIVATION_TURN_TEXT = "Carry out the procedure of the active skill instructions.";
 
 /**
  * Backend-neutral replacement for Pi's default preamble opener. Replacing only
@@ -1307,15 +1313,28 @@ export function buildRequest(
   const injectedPlaceholderTurn =
     !hasUserText && (injectedSkills.length > 0 || Boolean(systemPromptText));
   if (injectedPlaceholderTurn) {
+    const activating = injectedSkills.length > 0;
     contents.unshift({
       role: GeminiRole.User,
-      parts: [{ text: PLACEHOLDER_SYSTEM_TURN_TEXT }],
+      parts: [
+        {
+          text: activating
+            ? `<USER_REQUEST>\n${SKILL_ACTIVATION_TURN_TEXT}\n</USER_REQUEST>`
+            : PLACEHOLDER_SYSTEM_TURN_TEXT,
+        },
+      ],
     });
   }
 
   const request: GeminiRequestBody = { contents };
   if (systemPromptAsUser || shouldInlineSystem()) {
-    inlineSystemInstruction(contents, systemParts, injectedPlaceholderTurn);
+    // The skill-activation turn is a request, not a stand-in for the system text
+    // the fold is about to prepend, so it survives the fold.
+    inlineSystemInstruction(
+      contents,
+      systemParts,
+      injectedPlaceholderTurn && injectedSkills.length === 0,
+    );
   } else {
     request.systemInstruction = {
       role: GeminiRole.User,

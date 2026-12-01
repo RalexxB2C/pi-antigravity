@@ -1867,8 +1867,9 @@ assert.ok(
   "neutralized fallback persona is still delivered",
 );
 
-// Skill-only turns are injected instructions, not user prompts. The request remains
-// valid without inventing a user message, and the Skill is preserved as system context.
+// Skill-only turns are injected instructions, not user prompts. The Skill is preserved
+// as system context, and the injected turn names the task it asks for: a bare placeholder
+// leaves the model with a skill catalogue and no request to act on.
 const skillOnlyContext = {
   messages: [
     {
@@ -1895,6 +1896,18 @@ assert.ok(
   "Skill survives the fold",
 );
 assert.equal(skillOnlyRequest.request.contents.length, 1);
+const skillOnlyTurnText = skillOnlyRequest.request.contents[0]?.parts
+  .map((part) => ("text" in part ? part.text : ""))
+  .join("\n");
+assert.ok(
+  skillOnlyTurnText?.includes("<USER_REQUEST>") &&
+    skillOnlyTurnText.includes("active skill instructions"),
+  "a skill-only turn states the task, or the model answers that nothing was asked",
+);
+assert.ok(
+  !skillOnlyTurnText.includes('<skill name="smart-commit-grouping">'),
+  "the skill body is not duplicated into the request",
+);
 assert.equal(skillOnlyRequest.request.contents[0]?.role, "user");
 
 const systemOnlyRequest = buildRequest(
